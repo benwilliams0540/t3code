@@ -1,0 +1,208 @@
+import {
+  CommandId,
+  MessageId,
+  ProjectId,
+  ProviderInstanceId,
+  SecretProviderId,
+  ThreadId,
+  type RoomChannel,
+  type RoomMember,
+  type RoomMessage,
+  type RoomStreamEvent,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+
+import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
+import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
+import { isTerminalRunStatus } from "../orchestration-v2/ThreadManagementService.ts";
+import { makeByokOpenAiRunner } from "./ByokOpenAiRunner.ts";
+import type { RoomsStore } from "./RoomsStore.ts";
+
+const modes = {
+  approval_required: "approval-required",
+  auto_accept_edits: "auto-accept-edits",
+  auto: "auto",
+} as const;
+
+const mentionedHandles = (body: string) =>
+  new Set(
+    Array.from(body.matchAll(/(?<![\w@.-])@([a-z0-9][a-z0-9-]*)/gi), (match) =>
+      match[1]!.toLowerCase(),
+    ),
+  );
+
+export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(function* (
+  store: RoomsStore,
+  publish: (event: RoomStreamEvent) => Effect.Effect<void>,
+) {
+  const runner = yield* makeByokOpenAiRunner;
+  const orchestrator = yield* OrchestratorV2;
+  return Effect.fn("dispatchRoomMessage")(function* (
+    message: RoomMessage,
+    channel: RoomChannel,
+    member: RoomMember,
+    projectId: string | null,
+  ) {
+    const mentions = mentionedHandles(message.bodyMarkdown);
+    const agents = yield* store.dispatchAgents(message.roomId);
+    const targets = agents.filter((agent) => mentions.has(agent.handle));
+    const fallback = agents.find((agent) => agent.id === channel.defaultAgentId);
+    if (targets.length === 0 && fallback) targets.push(fallback);
+    yield* Effect.forEach(
+      targets.filter((agent) => member.role === "owner" || agent.allowMemberInvoke),
+      (agent) =>
+        Effect.gen(function* () {
+          const append = (
+            bodyMarkdown: string,
+            requestId: string,
+            linkedThreadId: string | null = null,
+            linkedRunId: string | null = null,
+          ) =>
+            store
+              .append(
+                {
+                  roomId: message.roomId,
+                  channelId: channel.id,
+                  replyToMessageId: message.id,
+                  authorKind: "agent",
+                  authorId: agent.id,
+                  authorNameSnapshot: agent.displayName,
+                  bodyMarkdown,
+                  linkedThreadId,
+                  linkedRunId,
+                },
+                requestId,
+              )
+              .pipe(
+                Effect.flatMap((result) =>
+                  result.created
+                    ? publish({ type: "message", message: result.message })
+                    : Effect.void,
+                ),
+              );
+
+          if (agent.sourceKind === "byok_openai" && agent.secretReference && agent.baseURL) {
+            const history = yield* store.context(message.roomId, channel.id, message.seq);
+            const reply = yield* runner
+              .run({
+                secret: {
+                  provider: SecretProviderId.make("server"),
+                  reference: agent.secretReference,
+                },
+                baseURL: agent.baseURL,
+                model: agent.model,
+                messages: [
+                  ...(agent.systemPrompt
+                    ? [{ role: "system" as const, content: agent.systemPrompt }]
+                    : []),
+                  ...[...history].reverse().map((row) => ({
+                    role:
+                      row.authorKind === "agent" && row.authorId === agent.id
+                        ? ("assistant" as const)
+                        : ("user" as const),
+                    content: row.bodyMarkdown,
+                  })),
+                ],
+              })
+              .pipe(
+                Stream.tap((delta) =>
+                  publish({
+                    type: "agent.delta",
+                    channelId: channel.id,
+                    agentId: agent.id,
+                    replyToMessageId: message.id,
+                    delta,
+                  }),
+                ),
+                Stream.runFold(
+                  () => "",
+                  (body, delta) => body + delta,
+                ),
+                Effect.timeout("2 minutes"),
+              );
+            if (reply) yield* append(reply, message.id);
+          } else if (
+            agent.sourceKind === "local_provider" &&
+            projectId &&
+            agent.providerInstanceId &&
+            agent.runtimeModeCeiling !== "read_only"
+          ) {
+            const threadId = ThreadId.make(`room:${message.id}:${agent.id}`);
+            const limit = {
+              runtimeMode: modes[agent.runtimeModeCeiling],
+              interactionMode: "default",
+            } as const;
+            const dispatch = (command: Parameters<typeof orchestrator.dispatch>[0]) =>
+              orchestrator.dispatch(command).pipe(Effect.provideService(DispatchModeLimit, limit));
+            yield* dispatch({
+              type: "thread.create",
+              commandId: CommandId.make(`create:${threadId}`),
+              threadId,
+              projectId: ProjectId.make(projectId),
+              title: `${channel.name} / @${agent.handle}`,
+              modelSelection: {
+                instanceId: ProviderInstanceId.make(agent.providerInstanceId),
+                model: agent.model,
+              },
+              ...limit,
+              branch: null,
+              worktreePath: null,
+              createdBy: "user",
+              creationSource: "web",
+            });
+            const receipt = yield* dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`send:${threadId}`),
+              threadId,
+              messageId: MessageId.make(message.id),
+              text: agent.systemPrompt
+                ? `${agent.systemPrompt}\n\n${message.bodyMarkdown}`
+                : message.bodyMarkdown,
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            });
+            yield* append("Started a T3 Code turn.", message.id, threadId);
+            const terminal = yield* orchestrator
+              .streamStoredEventsFrom({
+                threadId,
+                afterSequence: receipt.sequence - 1,
+                eventType: "run.updated",
+              })
+              .pipe(
+                Stream.map((entry) => entry.event),
+                Stream.filter(
+                  (event) =>
+                    event.type === "run.updated" &&
+                    event.payload.userMessageId === message.id &&
+                    isTerminalRunStatus(event.payload.status),
+                ),
+                Stream.runHead,
+              );
+            if (Option.isSome(terminal) && terminal.value.type === "run.updated") {
+              const run = terminal.value.payload;
+              const projection = yield* orchestrator.getThreadProjection(threadId);
+              const reply = projection.messages
+                .filter(
+                  (entry) =>
+                    entry.runId === run.id && entry.role === "assistant" && !entry.streaming,
+                )
+                .map((entry) => entry.text)
+                .filter(Boolean)
+                .join("\n\n");
+              yield* append(
+                reply || `T3 Code turn ${run.status.replaceAll("_", " ")}.`,
+                `${message.id}:final`,
+                threadId,
+                run.id,
+              );
+            }
+          }
+        }).pipe(Effect.catch(() => Effect.logWarning("Room agent dispatch failed."))),
+      { concurrency: 4, discard: true },
+    );
+  });
+});

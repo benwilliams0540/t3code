@@ -1,0 +1,291 @@
+import {
+  ROOM_API_PREFIX,
+  RoomAgentCreate,
+  RoomChannelCreate,
+  RoomCreate,
+  RoomInviteCreate,
+  RoomMessageCreate,
+  RoomReadUpdate,
+  RoomRedeem,
+  RoomRoleUpdate,
+  RoomStreamEvent,
+  roomSessionCookieName,
+  type RoomMember,
+} from "@t3tools/contracts";
+import * as ByteSize from "effect/ByteSize";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { MaxBodySize } from "effect/http/HttpIncomingMessage";
+
+import { eventStreamResponse } from "../eventStreamResponse.ts";
+import { RoomError, RoomsService, layer as serviceLayer } from "./RoomsService.ts";
+import { isCrossOriginBrowserRequest } from "./RoomsAuth.ts";
+import { now } from "./RoomsStore.ts";
+
+const headers = { "cache-control": "no-store" };
+const json = (body: unknown, status = 200) => HttpServerResponse.json(body, { status, headers });
+const empty = () => HttpServerResponse.empty({ status: 204, headers });
+const encode = Schema.encodeEffect(Schema.fromJsonString(RoomStreamEvent));
+
+const read = Effect.fn("RoomsHttp.read")(function* <A>(schema: Schema.Codec<A, unknown>) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  return yield* request.json.pipe(
+    Effect.provideService(MaxBodySize, ByteSize.bytes(64 * 1024)),
+    Effect.flatMap(Schema.decodeUnknownEffect(schema)),
+    Effect.mapError(() => new RoomError(400, "Invalid request body.")),
+  );
+});
+
+const respond = <E, R>(effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
+  effect.pipe(
+    Effect.catch((error) =>
+      error instanceof RoomError
+        ? json({ message: error.message }, error.status)
+        : json({ message: "Room request failed." }, 500),
+    ),
+  );
+
+const route = <E, R>(
+  method: "GET" | "POST" | "PATCH" | "DELETE",
+  path: string,
+  effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+) => HttpRouter.add(method, `${ROOM_API_PREFIX}${path}`, respond(effect));
+
+const requireOwner = Effect.gen(function* () {
+  const service = yield* RoomsService;
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const subject = yield* service.auth.owner(request);
+  if (!subject) return yield* Effect.fail(new RoomError(403, "Host authentication required."));
+  return { service, subject };
+});
+
+const access = Effect.fn("RoomsHttp.access")(function* (roles?: ReadonlyArray<RoomMember["role"]>) {
+  const service = yield* RoomsService;
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const params = yield* HttpRouter.params;
+  const [room] = yield* service.store.room(params.roomId ?? "");
+  const member = room && (yield* service.auth.resolve(request, room.id, room.ownerSubject));
+  if (!member || (roles && !roles.includes(member.role))) {
+    return yield* Effect.fail(new RoomError(403, "Room access denied."));
+  }
+  const { ownerSubject: _, ...publicRoom } = room;
+  return { service, member, room: publicRoom, params, request };
+});
+
+const channelAccess = Effect.fn("RoomsHttp.channelAccess")(function* (
+  roles?: ReadonlyArray<RoomMember["role"]>,
+) {
+  const context = yield* access(roles);
+  const [channel] = yield* context.service.store.channel(
+    context.room.id,
+    context.params.channelId ?? "",
+  );
+  if (!channel) return yield* Effect.fail(new RoomError(404, "Channel is unavailable."));
+  const after = Number(
+    new URL(context.request.url, "http://rooms.invalid").searchParams.get("after") ?? "0",
+  );
+  if (!Number.isSafeInteger(after) || after < 0)
+    return yield* Effect.fail(new RoomError(400, "Invalid sequence."));
+  return { ...context, channel, after };
+});
+
+const managers = ["owner", "admin"] as const;
+const writers = ["owner", "admin", "member"] as const;
+const channelPath = "/:roomId/channels/:channelId";
+
+const routes = Layer.mergeAll(
+  route(
+    "GET",
+    "",
+    Effect.gen(function* () {
+      const { service, subject } = yield* requireOwner;
+      return yield* json(yield* service.store.listRooms(subject));
+    }),
+  ),
+  route(
+    "POST",
+    "",
+    Effect.gen(function* () {
+      const { service, subject } = yield* requireOwner;
+      const { ownerSubject: _, ...room } = yield* service.createRoom(
+        subject,
+        yield* read(RoomCreate),
+      );
+      return yield* json(room, 201);
+    }),
+  ),
+  route(
+    "POST",
+    "/redeem",
+    Effect.gen(function* () {
+      const service = yield* RoomsService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (isCrossOriginBrowserRequest(request)) {
+        return yield* Effect.fail(new RoomError(403, "Room access denied."));
+      }
+      const { roomId, memberId, token } = yield* service.redeem(yield* read(RoomRedeem));
+      const response = yield* json({ roomId, memberId });
+      return yield* HttpServerResponse.setCookie(response, roomSessionCookieName(roomId), token, {
+        httpOnly: true,
+        secure: true,
+        sameSite: "strict",
+        path: ROOM_API_PREFIX,
+      });
+    }),
+  ),
+  route(
+    "GET",
+    "/:roomId",
+    Effect.gen(function* () {
+      const { service, room, member } = yield* access();
+      return yield* json({
+        room,
+        member,
+        channels: yield* service.store.channels(room.id),
+        agents: yield* service.store.agents(room.id),
+      });
+    }),
+  ),
+  route(
+    "GET",
+    "/:roomId/people",
+    Effect.gen(function* () {
+      const { service, member, room } = yield* access();
+      return yield* json({
+        members: yield* service.store.members(room.id),
+        invites:
+          member.role === "owner" || member.role === "admin"
+            ? yield* service.store.invites(room.id)
+            : [],
+      });
+    }),
+  ),
+  route(
+    "POST",
+    "/:roomId/invites",
+    Effect.gen(function* () {
+      const { service, member } = yield* access(managers);
+      const input = yield* read(RoomInviteCreate);
+      if (input.role === "admin" && member.role !== "owner") {
+        return yield* Effect.fail(new RoomError(403, "Only the host can invite admins."));
+      }
+      const { token, id } = yield* service.createInvite(member, input);
+      return yield* json({ id, token, path: `/room/${token}` }, 201);
+    }),
+  ),
+  route(
+    "DELETE",
+    "/:roomId/invites/:id",
+    Effect.gen(function* () {
+      const { service, member, room, params } = yield* access(managers);
+      const { sql } = service.store;
+      yield* sql`UPDATE room_invites SET revoked_at = ${now()} WHERE room_id = ${room.id}
+      AND id = ${params.id ?? ""} AND revoked_at IS NULL AND (${member.role} = 'owner' OR role != 'admin')`;
+      return empty();
+    }),
+  ),
+  route(
+    "PATCH",
+    "/:roomId/members/:id",
+    Effect.gen(function* () {
+      const { service, member, room, params } = yield* access(managers);
+      const { role } = yield* read(RoomRoleUpdate);
+      const { sql } = service.store;
+      const [updated] =
+        yield* sql`UPDATE room_members SET role = ${role} WHERE room_id = ${room.id} AND id = ${params.id ?? ""}
+      AND revoked_at IS NULL AND role != 'owner' AND (${member.role} = 'owner' OR (role != 'admin' AND ${role} != 'admin')) RETURNING id`;
+      if (!updated) return yield* Effect.fail(new RoomError(403, "Member cannot be managed."));
+      return empty();
+    }),
+  ),
+  route(
+    "DELETE",
+    "/:roomId/members/:id",
+    Effect.gen(function* () {
+      const { service, member, room, params } = yield* access(managers);
+      const { sql } = service.store;
+      yield* sql`UPDATE room_members SET revoked_at = ${now()}, session_token_hash = NULL WHERE room_id = ${room.id}
+      AND id = ${params.id ?? ""} AND revoked_at IS NULL AND role != 'owner' AND (${member.role} = 'owner' OR role != 'admin')`;
+      return empty();
+    }),
+  ),
+  route(
+    "GET",
+    "/:roomId/providers",
+    Effect.gen(function* () {
+      const { service } = yield* access(["owner"]);
+      return yield* json(yield* service.providers);
+    }),
+  ),
+  route(
+    "POST",
+    "/:roomId/agents",
+    Effect.gen(function* () {
+      const { service, member, room } = yield* access(["owner"]);
+      return yield* json(
+        yield* service.addAgent(member, room.projectId, yield* read(RoomAgentCreate)),
+        201,
+      );
+    }),
+  ),
+  route(
+    "POST",
+    "/:roomId/channels",
+    Effect.gen(function* () {
+      const { service, room } = yield* access(managers);
+      return yield* json(
+        yield* service.createChannel(room.id, yield* read(RoomChannelCreate)),
+        201,
+      );
+    }),
+  ),
+  route(
+    "GET",
+    channelPath + "/messages",
+    Effect.gen(function* () {
+      const { service, room, channel, after } = yield* channelAccess();
+      return yield* json(yield* service.store.messages(room.id, channel.id, after));
+    }),
+  ),
+  route(
+    "POST",
+    channelPath + "/messages",
+    Effect.gen(function* () {
+      const { service, member, room, channel } = yield* channelAccess(writers);
+      return yield* json(
+        yield* service.post(member, channel.id, room.projectId, yield* read(RoomMessageCreate)),
+        201,
+      );
+    }),
+  ),
+  route(
+    "GET",
+    channelPath + "/read",
+    Effect.gen(function* () {
+      const { service, room, member, channel } = yield* channelAccess();
+      const [cursor] = yield* service.store.readCursor(room.id, channel.id, member.id);
+      return yield* json(cursor ?? null);
+    }),
+  ),
+  route(
+    "POST",
+    channelPath + "/read",
+    Effect.gen(function* () {
+      const { service, room, member, channel } = yield* channelAccess();
+      const { lastReadSeq } = yield* read(RoomReadUpdate);
+      const [cursor] = yield* service.store.cursor(room.id, channel.id, member.id, lastReadSeq);
+      return yield* json(cursor);
+    }),
+  ),
+  route(
+    "GET",
+    channelPath + "/stream",
+    Effect.gen(function* () {
+      const { service, member, channel, after } = yield* channelAccess();
+      return eventStreamResponse(service.stream(member, channel.id, after), encode);
+    }),
+  ),
+);
+export const layer = routes.pipe(HttpRouter.provideRequest(serviceLayer));
