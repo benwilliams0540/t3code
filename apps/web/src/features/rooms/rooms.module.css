@@ -601,3 +601,48 @@
   gap: 1rem;
   justify-content: space-between;
 }
+
+.rooms-list select {
+  width: auto;
+  margin-left: auto;
+}
+.rooms-account {
+  margin-top: auto;
+  padding: 12px;
+  border-top: 1px solid var(--border);
+}
+.rooms-account summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.rooms-account p {
+  color: var(--muted-foreground);
+  margin: 6px 0 12px;
+}
+.rooms-account form {
+  display: grid;
+  gap: 8px;
+  padding: 12px 0;
+}
+.rooms-account button {
+  margin-top: 6px;
+}
+.rooms-account details {
+  padding: 8px 0;
+}
+
+.rooms-switcher {
+  padding: 8px 12px;
+}
+.rooms-switcher summary {
+  cursor: pointer;
+}
+.rooms-switcher a {
+  display: block;
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.rooms-switcher a[aria-current] {
+  color: var(--rooms-accent);
+  background: var(--rooms-tint);
+}

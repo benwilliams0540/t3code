@@ -74,8 +74,9 @@ const make = Effect.gen(function* () {
         VALUES (${id}, ${input.slug}, ${input.name}, ${input.description ?? ""}, ${subject}, ${input.projectId ?? null}, 1, ${now()})
         ON CONFLICT(slug) DO NOTHING RETURNING id`;
         if (!created) return yield* newRoomError(409, "Room slug already exists.");
-        yield* sql`INSERT INTO room_members (id, room_id, display_name, role, joined_at)
-        VALUES (${NodeCrypto.randomUUID()}, ${id}, 'Host', 'owner', ${now()})`;
+        yield* sql`INSERT OR IGNORE INTO room_users(id,host_subject,display_name,created_at) VALUES(${NodeCrypto.randomUUID()},${subject},'Host',${now()})`;
+        yield* sql`INSERT INTO room_members (id, room_id, display_name, role, joined_at,user_id)
+        VALUES (${NodeCrypto.randomUUID()}, ${id}, 'Host', 'owner', ${now()},(SELECT id FROM room_users WHERE host_subject=${subject}))`;
         yield* sql`INSERT INTO room_channels (id, room_id, slug, name, topic, position, created_at)
         VALUES (${NodeCrypto.randomUUID()}, ${id}, 'general', 'general', '', 0, ${now()})`;
         const [room] = yield* store.room(id);
@@ -150,7 +151,14 @@ const make = Effect.gen(function* () {
     input: typeof RoomAgentCreate.Type,
   ) {
     const id = NodeCrypto.randomUUID();
-    const personal = member.role !== "owner";
+    const personal =
+      input.sourceKind === "byok_openai" && (input.personal ?? member.role !== "owner");
+    if (
+      member.role !== "owner" &&
+      !personal &&
+      !(member.role === "admin" && input.sourceKind === "byok_openai" && !input.baseURL)
+    )
+      return yield* newRoomError(403, "Shared agent access denied.");
     if (
       personal &&
       (!member.userId ||
@@ -287,7 +295,7 @@ const make = Effect.gen(function* () {
     return result.message;
   });
 
-  const stream = (member: RoomMember, channelId: string, after: number) =>
+  const stream = (member: RoomMember, channelId: string, after: number, sessionHash: string) =>
     Stream.unwrap(
       Effect.sync(() => {
         let cursor = after;
@@ -304,7 +312,7 @@ const make = Effect.gen(function* () {
           Stream.mapEffect((event) =>
             Effect.gen(function* () {
               const [active] =
-                yield* sql`SELECT id FROM room_members WHERE room_id = ${member.roomId} AND id = ${member.id} AND revoked_at IS NULL`;
+                yield* sql`SELECT id FROM room_members WHERE room_id = ${member.roomId} AND id = ${member.id} AND revoked_at IS NULL AND (role='owner' OR user_id IS NULL OR user_id IN (SELECT user_id FROM room_user_sessions WHERE token_hash=${sessionHash} AND revoked_at IS NULL AND expires_at>${now()}))`;
               if (!active) return null;
               const rows = yield* store.messages(member.roomId, channelId, cursor);
               cursor = rows.at(-1)?.seq ?? cursor;
@@ -339,11 +347,11 @@ const make = Effect.gen(function* () {
     redeem,
     deletePersonal: Effect.fn(function* (roomId: string, userId: string | null, id: string) {
       const [agent] = yield* sql<{
-        ref: string;
+        ref: string | null;
       }>`SELECT secret_reference AS ref FROM room_agents WHERE room_id=${roomId} AND id=${id} AND owner_user_id=${userId}`;
       if (!agent) return yield* newRoomError(404, "Agent unavailable.");
-      yield* secrets.remove(agent.ref);
-      yield* sql`UPDATE room_agents SET disabled_at=${now()},secret_reference=NULL,handle=${"deleted-" + id},display_name='Removed agent' WHERE id=${id}`;
+      if (agent.ref) yield* secrets.remove(agent.ref);
+      yield* sql`DELETE FROM room_agents WHERE id=${id} AND room_id=${roomId} AND owner_user_id=${userId}`;
     }),
     addAgent,
     post,

@@ -131,14 +131,15 @@ export function GuestRoom({ roomId }: { roomId: string }) {
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [login, setLogin] = useState(false);
   const auth = useRoomQuery<{ providers: string[]; local: boolean }>(
     guestClient,
-    invite ? "/auth/providers" : null,
+    invite || login ? "/auth/providers" : null,
   );
-  if (!invite)
+  if (!invite && !login)
     return (
       <div className={styles["rooms-standalone"]}>
-        <RoomView id={roomId} client={guestClient} />
+        <RoomView id={roomId} client={guestClient} onLogin={() => setLogin(true)} />
       </div>
     );
   return (
@@ -169,9 +170,7 @@ export function GuestRoom({ roomId }: { roomId: string }) {
         }}
       >
         <MessagesSquare size={30} />
-        <h1>
-          <T>Join a room</T>
-        </h1>
+        <h1>{invite ? <T>Join a room</T> : <T>Sign in to your rooms</T>}</h1>
         {auth.data?.providers.map((provider) => (
           <button
             key={provider}
@@ -188,11 +187,11 @@ export function GuestRoom({ roomId }: { roomId: string }) {
                 });
             }}
           >
-            Continue with {provider === "github" ? "GitHub" : "Google"}
+            {provider === "github" ? gt`Continue with GitHub` : gt`Continue with Google`}
           </button>
         ))}
         {auth.error && <p role="alert">{auth.error.message}</p>}
-        {auth.data?.local && (
+        {invite && auth.data?.local && (
           <>
             {" "}
             <label>
@@ -211,7 +210,17 @@ export function GuestRoom({ roomId }: { roomId: string }) {
 }
 
 type Draft = { agentId: string; replyToMessageId: string; body: string };
-function RoomView({ id, client, back }: { id: string; client: RoomClient; back?: () => void }) {
+function RoomView({
+  id,
+  client,
+  back,
+  onLogin,
+}: {
+  id: string;
+  client: RoomClient;
+  back?: () => void;
+  onLogin?: () => void;
+}) {
   const gt = useGT();
   const [details, setDetails] = useState<Details>();
   const [people, setPeople] = useState<People>();
@@ -242,11 +251,16 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
     client,
     client === guestClient && details?.member.userId ? "/auth/account" : null,
   );
-  const memberships = useRoomQuery<Room[]>(client, account.data ? "/" : null);
+  const memberships = useRoomQuery<Room[]>(client, account.data ? "" : null);
   if (!details || !people)
     return (
       <main className={styles["rooms"] + " " + styles["rooms-directory"]}>
         {error || gt`Loading room…`}
+        {error && onLogin && (
+          <button onClick={onLogin}>
+            <T>Sign in</T>
+          </button>
+        )}
       </main>
     );
   const { room, member, channels, agents, unread } = details;
@@ -261,21 +275,20 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
           <span>{room.name}</span>
         </div>
         {memberships.data && (
-          <label>
-            <T>All rooms</T>
-            <select
-              value={id}
-              onChange={(event) =>
-                location.assign("/room/" + encodeURIComponent(event.target.value))
-              }
-            >
-              {memberships.data.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <details className={styles["rooms-switcher"]}>
+            <summary>
+              <T>All rooms</T>
+            </summary>
+            {memberships.data.map((entry) => (
+              <a
+                key={entry.id}
+                aria-current={entry.id === id ? "page" : undefined}
+                href={"/room/" + encodeURIComponent(entry.id)}
+              >
+                {entry.name}
+              </a>
+            ))}
+          </details>
         )}
         {back && (
           <button className={styles["rooms-quiet"]} onClick={back}>
@@ -349,7 +362,7 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
             </summary>
             {account.data.map((identity) => (
               <p key={identity.provider}>
-                {identity.provider === "github" ? "GitHub" : "Google"} · {identity.displayName}
+                {identity.provider === "github" ? gt`GitHub` : gt`Google`} · {identity.displayName}
               </p>
             ))}
             {member.role !== "viewer" && (
@@ -365,6 +378,7 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
                     void client
                       .json(base + "/agents", "POST", {
                         sourceKind: "byok_openai",
+                        personal: true,
                         handle: data.get("handle"),
                         displayName: data.get("handle"),
                         model: data.get("model"),
@@ -378,33 +392,50 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
                   }}
                 >
                   <label>
-                    Handle
+                    <T>Handle</T>
                     <input required name="handle" pattern="[a-z0-9][a-z0-9-]{0,63}" />
                   </label>
                   <label>
-                    Model
+                    <T>Model</T>
                     <input required name="model" />
                   </label>
                   <label>
-                    OpenAI API key
+                    <T>OpenAI API key</T>
                     <input required type="password" autoComplete="off" name="apiKey" />
                   </label>
-                  <button>Add personal agent</button>
+                  <button>
+                    <T>Add personal agent</T>
+                  </button>
                 </form>
                 {agents
                   .filter((agent) => agent.ownerUserId === member.userId)
                   .map((agent) => (
-                    <button
-                      key={agent.id}
-                      onClick={() =>
-                        void client
-                          .json(base + "/agents/" + agent.id, "DELETE")
-                          .then(refresh)
-                          .catch((cause) => setError(errorText(cause)))
-                      }
-                    >
-                      Remove @{agent.handle}
-                    </button>
+                    <div key={agent.id}>
+                      <button
+                        onClick={() =>
+                          void client
+                            .json(base + "/agents/" + agent.id, "PATCH", {
+                              enabled: !!agent.disabledAt,
+                            })
+                            .then(refresh)
+                            .catch((cause) => setError(errorText(cause)))
+                        }
+                      >
+                        {agent.disabledAt
+                          ? gt`Enable @${agent.handle}`
+                          : gt`Disable @${agent.handle}`}
+                      </button>
+                      <button
+                        onClick={() =>
+                          void client
+                            .json(base + "/agents/" + agent.id, "DELETE")
+                            .then(refresh)
+                            .catch((cause) => setError(errorText(cause)))
+                        }
+                      >
+                        {gt`Remove @${agent.handle}`}
+                      </button>
+                    </div>
                   ))}
               </details>
             )}
@@ -416,7 +447,7 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
                   .catch((cause) => setError(errorText(cause)))
               }
             >
-              Sign out
+              <T>Sign out</T>
             </button>
           </details>
         ) : (
@@ -459,8 +490,12 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
                   @{agent.handle}{" "}
                   <small>
                     {agent.ownerUserId
-                      ? "Personal BYOK"
-                      : (agent.environmentId ?? agent.sourceKind)}{" "}
+                      ? gt`Personal BYOK`
+                      : agent.sourceKind === "byok_openai"
+                        ? gt`OpenAI API`
+                        : agent.sourceKind === "local_provider"
+                          ? gt`Local T3`
+                          : (agent.environmentId ?? gt`Linked machine`)}{" "}
                     · {agent.model}
                   </small>
                 </li>
@@ -645,7 +680,7 @@ function Timeline({
             key: agent.id,
             name: `@${agent.handle}`,
             insert: `@${agent.handle}`,
-            badge: `${agent.sourceKind === "byok_openai" ? gt`OpenAI API` : (agent.environmentId ?? agent.displayName)} · ${agent.model}`,
+            badge: `${agent.ownerUserId ? gt`Personal BYOK` : agent.sourceKind === "byok_openai" ? gt`OpenAI API` : (agent.environmentId ?? agent.displayName)} · ${agent.model}`,
             icon: true,
           })),
       ].filter((entry) =>
@@ -720,6 +755,9 @@ function Timeline({
             .map((message) => {
               const isAgent = message.authorKind === "agent";
               const isRunning = Boolean(message.linkedThreadId && !message.linkedRunId);
+              const isPersonalAgent = Boolean(
+                isAgent && agents.find((agent) => agent.id === message.authorId)?.ownerUserId,
+              );
               return (
                 <article
                   className={`${styles["rooms-message"]} ${isAgent ? styles["rooms-agent-card"] : ""}`}
@@ -735,7 +773,11 @@ function Timeline({
                       <strong>{message.authorNameSnapshot}</strong>
                       {isAgent && (
                         <span className={styles["rooms-badge"]}>
-                          {isRunning ? gt`In progress` : gt`Agent`}
+                          {isRunning
+                            ? gt`In progress`
+                            : isPersonalAgent
+                              ? gt`Personal BYOK`
+                              : gt`Agent`}
                         </span>
                       )}
                       <time dateTime={message.createdAt}>

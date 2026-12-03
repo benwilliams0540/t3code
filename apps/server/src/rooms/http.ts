@@ -26,7 +26,8 @@ import { eventStreamResponse } from "../eventStreamResponse.ts";
 import { RoomError, RoomsService, layer as serviceLayer } from "./RoomsService.ts";
 import { isCrossOriginBrowserRequest } from "./RoomsAuth.ts";
 import { accountCookie, hashToken } from "./RoomsAuth.ts";
-import { oauth, configuredProviders, localClaimsEnabled } from "./RoomsOAuth.ts";
+import { oauth } from "./RoomsOAuth.ts";
+import { configuredProviders, localClaimsEnabled } from "./RoomsOAuthConfig.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { now } from "./RoomsStore.ts";
 
@@ -66,8 +67,11 @@ const route = <E, R>(
         const request = yield* HttpServerRequest.HttpServerRequest;
         if (
           method !== "GET" &&
-          !request.headers.authorization &&
-          (isCrossOriginBrowserRequest(request) ||
+          (!request.headers.authorization || request.headers.cookie !== undefined) &&
+          ((request.cookies[accountCookie] &&
+            !request.headers.origin &&
+            request.headers["sec-fetch-site"] !== "same-origin") ||
+            isCrossOriginBrowserRequest(request) ||
             (request.headers.origin !== undefined &&
               request.headers.origin !== Option.getOrUndefined(requestUrl(request))?.origin))
         )
@@ -369,8 +373,10 @@ const routes = Layer.mergeAll(
     Effect.gen(function* () {
       const { service, room, params, member } = yield* access(writers);
       const { enabled } = yield* read(Schema.Struct({ enabled: Schema.Boolean }));
-      yield* service.store.sql`UPDATE room_agents SET disabled_at = ${enabled ? null : now()}
-        WHERE room_id = ${room.id} AND id = ${params.id ?? ""} AND ((owner_user_id IS NULL AND ${member.role} = 'owner') OR owner_user_id=${member.userId ?? null})`;
+      const [updated] = yield* service.store
+        .sql`UPDATE room_agents SET disabled_at = ${enabled ? null : now()}
+        WHERE room_id = ${room.id} AND id = ${params.id ?? ""} AND ((owner_user_id IS NULL AND ${member.role} = 'owner') OR owner_user_id=${member.userId ?? null}) RETURNING id`;
+      if (!updated) return yield* Effect.fail(new RoomError(403, "Agent access denied."));
       yield* service.changed(room.id);
       return empty();
     }),
@@ -427,8 +433,11 @@ const routes = Layer.mergeAll(
     "GET",
     channelPath + "/stream",
     Effect.gen(function* () {
-      const { service, member, channel, after } = yield* channelAccess();
-      return eventStreamResponse(service.stream(member, channel.id, after), encode);
+      const { service, member, channel, after, request } = yield* channelAccess();
+      return eventStreamResponse(
+        service.stream(member, channel.id, after, hashToken(request.cookies[accountCookie] ?? "")),
+        encode,
+      );
     }),
   ),
 );

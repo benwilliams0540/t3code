@@ -136,6 +136,7 @@ export function RoomInviteDialog({
           : {
               sourceKind: "byok_openai",
               apiKey: fields.get("apiKey"),
+              personal: fields.has("personal"),
               allowMemberInvoke: fields.has("allowMemberInvoke"),
               ...(preset === "custom" ? { baseURL: fields.get("baseURL") } : { preset }),
               systemPrompt: fields.get("systemPrompt"),
@@ -380,285 +381,293 @@ export function RoomInviteDialog({
           </>
         ) : (
           <>
-            {owner && (
-              <div className={styles["rooms-agent-forms"]}>
-                <form
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const form = event.currentTarget;
-                    const fields = new FormData(form);
-                    if (!peer || !peerProvider) return;
-                    void mutate(async () => {
-                      await client.json(base + "/agents", "POST", {
-                        sourceKind: "peer_provider",
-                        environmentId: peer.environmentId,
-                        remoteProjectId: fields.get("project"),
-                        providerInstanceId: peerProvider.id,
-                        displayName: peerProvider.displayName,
-                        model: fields.get("model"),
-                        handle: fields.get("handle"),
-                        runtimeModeCeiling: fields.get("ceiling"),
-                        allowMemberInvoke: fields.has("allowMemberInvoke"),
+            <div className={styles["rooms-agent-forms"]}>
+              {owner && (
+                <>
+                  <form
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const form = event.currentTarget;
+                      const fields = new FormData(form);
+                      if (!peer || !peerProvider) return;
+                      void mutate(async () => {
+                        await client.json(base + "/agents", "POST", {
+                          sourceKind: "peer_provider",
+                          environmentId: peer.environmentId,
+                          remoteProjectId: fields.get("project"),
+                          providerInstanceId: peerProvider.id,
+                          displayName: peerProvider.displayName,
+                          model: fields.get("model"),
+                          handle: fields.get("handle"),
+                          runtimeModeCeiling: fields.get("ceiling"),
+                          allowMemberInvoke: fields.has("allowMemberInvoke"),
+                        });
+                        form.reset();
                       });
-                      form.reset();
-                    });
-                  }}
-                >
-                  <h3>
-                    <Bot size={16} /> <T>Linked Machine (Peer)</T>
-                  </h3>
-                  <label>
-                    <T>Machine</T>
-                    <select
-                      value={peer?.environmentId ?? ""}
-                      onChange={(event) => {
-                        setPeerId(event.target.value);
-                        setPeerProviderId("");
-                      }}
-                    >
-                      {!peer && (
-                        <option value="">
-                          <T>No reachable linked machine</T>
-                        </option>
-                      )}
-                      {peers.data?.map((entry) => (
-                        <option
-                          key={entry.environmentId}
-                          value={entry.environmentId}
-                          disabled={entry.status !== "reachable"}
-                        >
-                          {entry.label}
-                          {entry.status === "reachable" ? "" : ` · ${entry.status}`}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {peers.error && <p role="alert">{peers.error.message}</p>}
-                  <label>
-                    <T>Remote project</T>
-                    <select key={peer?.environmentId} name="project" required>
-                      {peer?.projects.map((project) => (
-                        <option key={project.id} value={project.id}>
-                          {project.title}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    <T>Provider</T>
-                    <select
-                      value={peerProvider?.id ?? ""}
-                      onChange={(event) => setPeerProviderId(event.target.value)}
-                    >
-                      {peer?.providers.map((provider) => (
-                        <option key={provider.id} value={provider.id}>
-                          {provider.displayName}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    <T>Model</T>
-                    <select
-                      key={peer?.environmentId + ":" + peerProvider?.id}
-                      name="model"
-                      required
-                    >
-                      {peerProvider?.models.map((model) => (
-                        <option key={model.id} value={model.id}>
-                          {model.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    <T>@handle</T>
-                    <input
-                      name="handle"
-                      placeholder="remote-codex"
-                      pattern="[a-z0-9][a-z0-9\-]{0,63}"
-                      required
-                    />
-                  </label>
-                  <label>
-                    <T>Runtime ceiling</T>
-                    <select name="ceiling">
-                      <option value="approval_required">
-                        <T>Approval required</T>
-                      </option>
-                      <option value="auto_accept_edits">
-                        <T>Auto-accept edits</T>
-                      </option>
-                      <option value="auto">
-                        <T>Auto</T>
-                      </option>
-                    </select>
-                  </label>
-                  <label className={styles["rooms-checkbox"]}>
-                    <input type="checkbox" name="allowMemberInvoke" /> <T>Allow member mentions</T>
-                  </label>
-                  <button
-                    className={styles["rooms-primary"]}
-                    disabled={busy || !peer?.projects.length || !peerProvider?.models.length}
+                    }}
                   >
-                    <T>Add linked agent</T>
-                  </button>
-                </form>
-                <form onSubmit={(event) => addAgent(event, true)}>
-                  <h3>
-                    <Bot size={16} /> <T>Local T3 Providers</T>
-                  </h3>
-                  <label>
-                    <T>Provider</T>
-                    <select
-                      value={selected?.id ?? ""}
-                      onChange={(event) => setProviderId(event.target.value)}
-                    >
-                      {!selected && (
-                        <option value="">
-                          {providers ? gt`No signed-in providers` : gt`Loading providers…`}
-                        </option>
-                      )}
-                      {providers?.map((provider) => (
-                        <option key={provider.id} value={provider.id}>
-                          {provider.displayName ?? provider.id}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    <T>Model</T>
-                    <input
-                      key={selected?.id}
-                      name="model"
-                      list="room-provider-models"
-                      defaultValue={selected?.models[0]?.slug ?? ""}
-                      placeholder={gt`Select or enter a model`}
-                      required
-                    />
-                  </label>
-                  <datalist id="room-provider-models">
-                    {selected?.models.map((model) => (
-                      <option key={model.slug} value={model.slug}>
-                        {model.name}
-                      </option>
-                    ))}
-                  </datalist>
-                  <label>
-                    <T>@handle</T>
-                    <input
-                      name="handle"
-                      placeholder={gt`codex`}
-                      pattern="[a-z0-9][a-z0-9\-]{0,63}"
-                      required
-                    />
-                  </label>
-                  <label>
-                    <T>Runtime ceiling</T>
-                    <select name="ceiling">
-                      <option value="approval_required">
-                        <T>Approval required</T>
-                      </option>
-                      <option value="auto_accept_edits">
-                        <T>Auto-accept edits</T>
-                      </option>
-                      <option value="auto">
-                        <T>Auto</T>
-                      </option>
-                    </select>
-                  </label>
-                  <label className={styles["rooms-checkbox"]}>
-                    <input type="checkbox" name="allowMemberInvoke" /> <T>Allow member mentions</T>
-                  </label>
-                  {!room.projectId && (
-                    <p>
-                      <T>This room needs a project to add T3 providers.</T>
-                    </p>
-                  )}
-                  <button
-                    className={styles["rooms-primary"]}
-                    disabled={busy || !selected || !room.projectId}
-                  >
-                    <T>Add T3 provider</T>
-                  </button>
-                </form>
-                <form onSubmit={(event) => addAgent(event, false)}>
-                  <h3>
-                    <KeyRound size={16} /> <T>Bring an API Key</T>{" "}
-                    <small>
-                      <T>OpenAI SDK</T>
-                    </small>
-                  </h3>
-                  <label>
-                    <T>Preset</T>
-                    <select value={preset} onChange={(event) => setPreset(event.target.value)}>
-                      <option value="openai">
-                        <T>OpenAI</T>
-                      </option>
-                      <option value="openrouter">
-                        <T>OpenRouter</T>
-                      </option>
-                      <option value="custom">
-                        <T>Custom URL</T>
-                      </option>
-                    </select>
-                  </label>
-                  {preset === "custom" && (
+                    <h3>
+                      <Bot size={16} /> <T>Linked Machine (Peer)</T>
+                    </h3>
                     <label>
-                      <T>Base URL</T>
+                      <T>Machine</T>
+                      <select
+                        value={peer?.environmentId ?? ""}
+                        onChange={(event) => {
+                          setPeerId(event.target.value);
+                          setPeerProviderId("");
+                        }}
+                      >
+                        {!peer && (
+                          <option value="">
+                            <T>No reachable linked machine</T>
+                          </option>
+                        )}
+                        {peers.data?.map((entry) => (
+                          <option
+                            key={entry.environmentId}
+                            value={entry.environmentId}
+                            disabled={entry.status !== "reachable"}
+                          >
+                            {entry.label}
+                            {entry.status === "reachable" ? "" : ` · ${entry.status}`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {peers.error && <p role="alert">{peers.error.message}</p>}
+                    <label>
+                      <T>Remote project</T>
+                      <select key={peer?.environmentId} name="project" required>
+                        {peer?.projects.map((project) => (
+                          <option key={project.id} value={project.id}>
+                            {project.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <T>Provider</T>
+                      <select
+                        value={peerProvider?.id ?? ""}
+                        onChange={(event) => setPeerProviderId(event.target.value)}
+                      >
+                        {peer?.providers.map((provider) => (
+                          <option key={provider.id} value={provider.id}>
+                            {provider.displayName}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <T>Model</T>
+                      <select
+                        key={peer?.environmentId + ":" + peerProvider?.id}
+                        name="model"
+                        required
+                      >
+                        {peerProvider?.models.map((model) => (
+                          <option key={model.id} value={model.id}>
+                            {model.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <T>@handle</T>
                       <input
-                        name="baseURL"
-                        type="url"
-                        placeholder={gt`https://api.example.com/v1`}
+                        name="handle"
+                        placeholder="remote-codex"
+                        pattern="[a-z0-9][a-z0-9\-]{0,63}"
                         required
                       />
                     </label>
-                  )}
+                    <label>
+                      <T>Runtime ceiling</T>
+                      <select name="ceiling">
+                        <option value="approval_required">
+                          <T>Approval required</T>
+                        </option>
+                        <option value="auto_accept_edits">
+                          <T>Auto-accept edits</T>
+                        </option>
+                        <option value="auto">
+                          <T>Auto</T>
+                        </option>
+                      </select>
+                    </label>
+                    <label className={styles["rooms-checkbox"]}>
+                      <input type="checkbox" name="allowMemberInvoke" />{" "}
+                      <T>Allow member mentions</T>
+                    </label>
+                    <button
+                      className={styles["rooms-primary"]}
+                      disabled={busy || !peer?.projects.length || !peerProvider?.models.length}
+                    >
+                      <T>Add linked agent</T>
+                    </button>
+                  </form>
+                  <form onSubmit={(event) => addAgent(event, true)}>
+                    <h3>
+                      <Bot size={16} /> <T>Local T3 Providers</T>
+                    </h3>
+                    <label>
+                      <T>Provider</T>
+                      <select
+                        value={selected?.id ?? ""}
+                        onChange={(event) => setProviderId(event.target.value)}
+                      >
+                        {!selected && (
+                          <option value="">
+                            {providers ? gt`No signed-in providers` : gt`Loading providers…`}
+                          </option>
+                        )}
+                        {providers?.map((provider) => (
+                          <option key={provider.id} value={provider.id}>
+                            {provider.displayName ?? provider.id}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      <T>Model</T>
+                      <input
+                        key={selected?.id}
+                        name="model"
+                        list="room-provider-models"
+                        defaultValue={selected?.models[0]?.slug ?? ""}
+                        placeholder={gt`Select or enter a model`}
+                        required
+                      />
+                    </label>
+                    <datalist id="room-provider-models">
+                      {selected?.models.map((model) => (
+                        <option key={model.slug} value={model.slug}>
+                          {model.name}
+                        </option>
+                      ))}
+                    </datalist>
+                    <label>
+                      <T>@handle</T>
+                      <input
+                        name="handle"
+                        placeholder={gt`codex`}
+                        pattern="[a-z0-9][a-z0-9\-]{0,63}"
+                        required
+                      />
+                    </label>
+                    <label>
+                      <T>Runtime ceiling</T>
+                      <select name="ceiling">
+                        <option value="approval_required">
+                          <T>Approval required</T>
+                        </option>
+                        <option value="auto_accept_edits">
+                          <T>Auto-accept edits</T>
+                        </option>
+                        <option value="auto">
+                          <T>Auto</T>
+                        </option>
+                      </select>
+                    </label>
+                    <label className={styles["rooms-checkbox"]}>
+                      <input type="checkbox" name="allowMemberInvoke" />{" "}
+                      <T>Allow member mentions</T>
+                    </label>
+                    {!room.projectId && (
+                      <p>
+                        <T>This room needs a project to add T3 providers.</T>
+                      </p>
+                    )}
+                    <button
+                      className={styles["rooms-primary"]}
+                      disabled={busy || !selected || !room.projectId}
+                    >
+                      <T>Add T3 provider</T>
+                    </button>
+                  </form>
+                </>
+              )}
+              <form onSubmit={(event) => addAgent(event, false)}>
+                <h3>
+                  <KeyRound size={16} /> <T>Bring an API Key</T>{" "}
+                  <small>
+                    <T>OpenAI SDK</T>
+                  </small>
+                </h3>
+                <label>
+                  <T>Preset</T>
+                  <select value={preset} onChange={(event) => setPreset(event.target.value)}>
+                    <option value="openai">
+                      <T>OpenAI</T>
+                    </option>
+                    <option value="openrouter">
+                      <T>OpenRouter</T>
+                    </option>
+                    <option value="custom">
+                      <T>Custom URL</T>
+                    </option>
+                  </select>
+                </label>
+                {preset === "custom" && (
                   <label>
-                    <T>API key</T>
+                    <T>Base URL</T>
                     <input
-                      name="apiKey"
-                      type="password"
-                      placeholder={gt`Paste your API key`}
-                      autoComplete="new-password"
-                      maxLength={4096}
+                      name="baseURL"
+                      type="url"
+                      placeholder={gt`https://api.example.com/v1`}
                       required
                     />
                   </label>
-                  <label>
-                    <T>Model</T>
-                    <input name="model" placeholder={gt`gpt-5`} required />
-                  </label>
-                  <label>
-                    <T>@handle</T>
-                    <input
-                      name="handle"
-                      placeholder={gt`research`}
-                      pattern="[a-z0-9][a-z0-9\-]{0,63}"
-                      required
-                    />
-                  </label>
-                  <label>
-                    <T>Persona prompt</T>{" "}
-                    <small>
-                      <T>Optional</T>
-                    </small>
-                    <textarea
-                      name="systemPrompt"
-                      rows={2}
-                      placeholder={gt`How should this agent help?`}
-                    />
-                  </label>
-                  <label className={styles["rooms-checkbox"]}>
-                    <input type="checkbox" name="allowMemberInvoke" defaultChecked />{" "}
-                    <T>Allow member mentions</T>
-                  </label>
-                  <button className={styles["rooms-primary"]} disabled={busy}>
-                    <T>Add API agent</T>
-                  </button>
-                </form>
-              </div>
-            )}
+                )}
+                <label>
+                  <T>API key</T>
+                  <input
+                    name="apiKey"
+                    type="password"
+                    placeholder={gt`Paste your API key`}
+                    autoComplete="new-password"
+                    maxLength={4096}
+                    required
+                  />
+                </label>
+                <label>
+                  <T>Model</T>
+                  <input name="model" placeholder={gt`gpt-5`} required />
+                </label>
+                <label>
+                  <T>@handle</T>
+                  <input
+                    name="handle"
+                    placeholder={gt`research`}
+                    pattern="[a-z0-9][a-z0-9\-]{0,63}"
+                    required
+                  />
+                </label>
+                <label>
+                  <T>Persona prompt</T>{" "}
+                  <small>
+                    <T>Optional</T>
+                  </small>
+                  <textarea
+                    name="systemPrompt"
+                    rows={2}
+                    placeholder={gt`How should this agent help?`}
+                  />
+                </label>
+                <label className={styles["rooms-checkbox"]}>
+                  <input type="checkbox" name="allowMemberInvoke" defaultChecked />{" "}
+                  <T>Allow member mentions</T>
+                </label>
+                <label className={styles["rooms-checkbox"]}>
+                  <input type="checkbox" name="personal" />
+                  <T>Personal BYOK</T>
+                </label>
+                <button className={styles["rooms-primary"]} disabled={busy}>
+                  <T>Add API agent</T>
+                </button>
+              </form>
+            </div>
             <h3>
               <T>Room agents</T> <small>{agents.length}</small>
             </h3>
@@ -686,6 +695,11 @@ export function RoomInviteDialog({
                   <span className={styles["rooms-badge"]}>
                     {agent.disabledAt ? gt`Disabled` : gt`Enabled`}
                   </span>
+                  {agent.ownerUserId && (
+                    <span className={styles["rooms-badge"]}>
+                      <T>Personal BYOK</T>
+                    </span>
+                  )}
                   {owner && (
                     <button
                       disabled={busy}

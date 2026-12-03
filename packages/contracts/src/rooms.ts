@@ -97,6 +97,7 @@ export const RoomAgentCreate = S.Union([
   S.Struct({
     ...agentFields,
     sourceKind: S.Literal("byok_openai"),
+    personal: S.optional(S.Boolean),
     apiKey: S.String.check(S.isMinLength(1), S.isMaxLength(4096)),
     preset: S.optional(S.Literals(["openai", "openrouter"])),
     baseURL: S.optional(S.String),

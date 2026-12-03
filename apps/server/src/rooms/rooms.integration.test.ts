@@ -1,8 +1,9 @@
+import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as EffectNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   Room,
@@ -62,6 +63,10 @@ const decodeFileRead = Schema.decodeUnknownSync(RoomFileRead);
 const decodeFileGit = Schema.decodeUnknownSync(RoomFileGit);
 const decodeMessage = Schema.decodeUnknownSync(RoomMessage);
 const decodeEvent = Schema.decodeUnknownSync(RoomStreamEvent);
+const decodeOAuthStart = Schema.decodeUnknownSync(Schema.Struct({ url: Schema.String }));
+const decodeMemberDetails = Schema.decodeUnknownSync(
+  Schema.Struct({ member: Schema.Struct({ id: Schema.String }) }),
+);
 const devToken = "rooms-integration-dev-token";
 const config = Layer.effect(
   ServerConfig.ServerConfig,
@@ -260,7 +265,7 @@ it("connects two invited people, streams chat and agent output, and isolates roo
       ),
       Layer.provide(Layer.mergeAll(SqlitePersistence.layerMemory, ServerSecretStore.layer)),
       Layer.provide(config),
-      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, EffectNodeCrypto.layer)),
     ),
     { disableLogger: true },
   );
@@ -284,7 +289,11 @@ it("connects two invited people, streams chat and agent output, and isolates roo
     app.handler(
       new Request(`https://rooms.test${path}`, {
         method,
-        headers: { ...(cookie ? { cookie } : {}), "content-type": "application/json" },
+        headers: {
+          "sec-fetch-site": "same-origin",
+          ...(cookie ? { cookie } : {}),
+          "content-type": "application/json",
+        },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }),
     );
@@ -526,8 +535,120 @@ it("connects two invited people, streams chat and agent output, and isolates roo
     expect(launches).toBe(1);
     expect((await call(`${path}/members/${memberId}`, "DELETE", owner)).status).toBe(204);
     expect((await call(path, "GET", alice)).status).toBe(403);
+    vi.stubEnv("T3_ROOMS_GITHUB_CLIENT_ID", "fixture-id");
+    vi.stubEnv("T3_ROOMS_GITHUB_CLIENT_SECRET", "fixture-secret");
+    vi.stubEnv("T3_ROOMS_GOOGLE_CLIENT_ID", "fixture-id");
+    vi.stubEnv("T3_ROOMS_GOOGLE_CLIENT_SECRET", "fixture-secret");
+    expect((await redeem("Blocked")).status).toBe(403);
+    const claim = async (token: string | null, subject: number, provider = "github") => {
+      const prefix = "/api/rooms/auth/" + provider;
+      const start = await call(prefix + "/start", "POST", undefined, { invite: token });
+      expect(start.status).toBe(200);
+      const authorize = new URL(decodeOAuthStart(await start.json()).url);
+      expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+      const cookie = cookieFrom(start);
+      expect((await call(prefix + "/callback?code=x&state=bad", "GET", cookie)).status).toBe(403);
+      fetchMock.mockImplementationOnce(async (_, init) => {
+        const verifier = new URLSearchParams(init?.body as URLSearchParams).get("code_verifier");
+        expect(NodeCrypto.createHash("sha256").update(verifier!).digest("base64url")).toBe(
+          authorize.searchParams.get("code_challenge"),
+        );
+        return Response.json({ access_token: "fixture" });
+      });
+      fetchMock.mockResolvedValueOnce(
+        Response.json({ id: subject, sub: String(subject), name: "Account " + subject }),
+      );
+      const callback = await call(
+        prefix + "/callback?code=x&state=" + authorize.searchParams.get("state"),
+        "GET",
+        cookie,
+      );
+      expect(callback.status).toBe(302);
+      return callback.headers
+        .getSetCookie()
+        .map((value) => value.split(";")[0]!)
+        .find((value) => value.startsWith("rooms_account="))!;
+    };
+    const newInvite = await createInvite({ role: "member", label: "Team" });
+    const peoplePayload = await (await call(path + "/people", "GET", owner)).json();
+    expect(peoplePayload).toMatchObject({
+      invites: expect.arrayContaining([expect.objectContaining({ label: "Team" })]),
+    });
+    const acct = await claim(newInvite.token, 100);
+    const other = await claim(newInvite.token, 200, "google");
+    const second = decodeRoom(
+      await (await call("/api/rooms", "POST", owner, { name: "Second", slug: "second" })).json(),
+    );
+    const next = inviteResult(
+      await (
+        await call("/api/rooms/" + second.id + "/invites", "POST", owner, { role: "member" })
+      ).json(),
+    );
+    await claim(next.token, 100);
+    expect(await (await call("/api/rooms", "GET", acct)).json()).toHaveLength(2);
+    for (const endpoint of ["/ws", "/mcp"])
+      expect((await call(endpoint, "GET", acct)).status).toBe(401);
+    expect(
+      (await call("/api/rooms", "POST", acct, { name: "Forbidden", slug: "forbidden" })).status,
+    ).toBe(403);
+    const added = await call(path + "/agents", "POST", acct, {
+      sourceKind: "byok_openai",
+      handle: "personal",
+      displayName: "Personal",
+      model: "example",
+      apiKey: "fixture",
+    });
+    expect(added.status).toBe(201);
+    const privateAgent = decodeAgent(await added.json());
+    const beforePrivate = fetchMock.mock.calls.length;
+    await post(other, "@personal reply", "hidden-member");
+    await post(owner, "@personal reply", "hidden-owner");
+    fetchMock.mockImplementationOnce(async (url, init) => {
+      expect(String(url)).toBe("https://api.openai.com/v1/chat/completions");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture");
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"Personal reply"}}]}\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    });
+    await post(acct, "@personal reply", "private-owner");
+    await vi.waitFor(() => expect(fetchMock.mock.calls.length).toBe(beforePrivate + 1));
+    for (const requester of [other, owner]) {
+      const details = decodeRoomDetails(await (await call(path, "GET", requester)).json());
+      expect(details.agents.some((agent) => agent.id === privateAgent.id)).toBe(false);
+    }
+    expect(
+      (
+        await app.handler(
+          new Request("https://rooms.test/api/rooms/auth/logout", {
+            method: "POST",
+            headers: { cookie: acct, origin: "https://elsewhere.test" },
+          }),
+        )
+      ).status,
+    ).toBe(403);
+    const personalPath = path + "/agents/" + privateAgent.id;
+    expect((await call(personalPath, "PATCH", owner, { enabled: false })).status).toBe(403);
+    expect((await call(personalPath, "PATCH", acct, { enabled: false })).status).toBe(204);
+    expect((await call(personalPath, "DELETE", acct)).status).toBe(204);
+    const accountDetails = decodeMemberDetails(await (await call(path, "GET", other)).json());
+    expect(
+      (
+        await call(path + "/members/" + accountDetails.member.id, "PATCH", owner, {
+          role: "viewer",
+        })
+      ).status,
+    ).toBe(204);
+    expect(
+      (await call(path + "/members/" + accountDetails.member.id, "DELETE", owner)).status,
+    ).toBe(204);
+    expect((await call(path, "GET", other)).status).toBe(403);
+    expect((await call("/api/rooms/auth/logout", "POST", acct)).status).toBe(204);
+    expect((await call(path, "GET", acct)).status).toBe(403);
+    expect((await call(path, "GET", await claim(null, 100))).status).toBe(200);
   } finally {
     await reader?.cancel();
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     await app.dispose();
     NodeFS.rmSync(fixture, { recursive: true, force: true });

@@ -9,7 +9,7 @@ export function useRoomQuery<A>(client: RoomClient, path: string | null) {
   const key = JSON.stringify([path, revision]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetch fresh room data for the active path.
   useEffect(() => {
-    if (!path) return;
+    if (path === null) return;
     let active = true;
     void client.json<A>(path).then(
       (data) => {

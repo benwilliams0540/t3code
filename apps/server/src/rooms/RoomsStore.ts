@@ -73,7 +73,7 @@ export const makeRoomsStore = Effect.gen(function* () {
       SELECT ${channelFields} FROM room_channels WHERE room_id = ${roomId} AND id = ${id} AND archived_at IS NULL`,
     agents: (roomId: string, includeDisabled = false, userId: string | null = null) =>
       sql<AgentRow>`
-      SELECT ${agentFields}, disabled_at AS disabledAt FROM room_agents WHERE room_id = ${roomId} AND (owner_user_id IS NULL OR owner_user_id=${userId}) AND (${includeDisabled ? 1 : 0} = 1 OR disabled_at IS NULL) ORDER BY handle`.pipe(
+      SELECT ${agentFields}, disabled_at AS disabledAt FROM room_agents WHERE room_id = ${roomId} AND (owner_user_id IS NULL OR owner_user_id=${userId}) AND (${includeDisabled ? 1 : 0} = 1 OR owner_user_id=${userId} OR disabled_at IS NULL) ORDER BY handle`.pipe(
         Effect.map((rows) => rows.map(agentFromRow)),
       ),
     dispatchAgents: (roomId: string, userId: string | null = null) =>
