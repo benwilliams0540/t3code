@@ -1,3 +1,6 @@
+import { mentionKey } from "./mentionKey";
+import { T, useGT } from "gt-react";
+import styles from "./rooms.module.css";
 import { useAtomValue } from "@effect/atom-react";
 import { SecureRandom } from "effect/crypto";
 import { Link } from "@tanstack/react-router";
@@ -10,13 +13,12 @@ import type {
   RoomMessage,
 } from "@t3tools/contracts";
 import { ArrowLeft, Hash, MessagesSquare, Plus, Send, Bot, UserPlus } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { useProjects } from "../../state/entities";
 import { roomClient, type RoomClient } from "./api";
 import { RoomInviteDialog } from "./RoomInviteDialog";
-import "./rooms.css";
 
 const ownerClient = roomClient(true);
 const guestClient = roomClient(false);
@@ -43,10 +45,12 @@ export function OwnerRooms({
   roomId: string | undefined;
   select: (id?: string) => void;
 }) {
+  const gt = useGT();
   const projects = useProjects();
   const environmentId = useAtomValue(primaryEnvironmentIdAtom);
   const [rooms, setRooms] = useState<Room[]>([]);
   const [error, setError] = useState("");
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the room directory while mounted.
   useEffect(() => {
     let active = true;
     void ownerClient
@@ -64,9 +68,11 @@ export function OwnerRooms({
   if (roomId)
     return <RoomView key={roomId} id={roomId} client={ownerClient} back={() => select()} />;
   return (
-    <section className="rooms rooms-directory">
+    <section className={styles["rooms"] + " " + styles["rooms-directory"]}>
       <MessagesSquare size={28} />
-      <h1>Rooms</h1>
+      <h1>
+        <T>Rooms</T>
+      </h1>
       {error && <p role="alert">{error}</p>}
       <form
         onSubmit={(event) => {
@@ -84,13 +90,15 @@ export function OwnerRooms({
         }}
       >
         <label>
-          Room name
-          <input name="name" placeholder="ThreadSpace HQ" required maxLength={256} />
+          <T>Room name</T>
+          <input name="name" placeholder={gt`ThreadSpace HQ`} required maxLength={256} />
         </label>
         <label>
-          Project
+          <T>Project</T>
           <select name="projectId">
-            <option value="">Chat only</option>
+            <option value="">
+              <T>Chat only</T>
+            </option>
             {projects
               .filter((project) => project.environmentId === environmentId)
               .map((project) => (
@@ -100,8 +108,8 @@ export function OwnerRooms({
               ))}
           </select>
         </label>
-        <button className="rooms-primary">
-          <Plus size={16} /> Create room
+        <button className={styles["rooms-primary"]}>
+          <Plus size={16} /> <T>Create room</T>
         </button>
       </form>
       {rooms.map((room) => (
@@ -115,6 +123,7 @@ export function OwnerRooms({
 }
 
 export function GuestRoom({ roomId }: { roomId: string }) {
+  const gt = useGT();
   const [invite, setInvite] = useState(() =>
     new URLSearchParams(location.hash.slice(1)).get("invite"),
   );
@@ -122,12 +131,12 @@ export function GuestRoom({ roomId }: { roomId: string }) {
   const [busy, setBusy] = useState(false);
   if (!invite)
     return (
-      <div className="rooms-standalone">
+      <div className={styles["rooms-standalone"]}>
         <RoomView id={roomId} client={guestClient} />
       </div>
     );
   return (
-    <main className="rooms rooms-claim">
+    <main className={styles["rooms"] + " " + styles["rooms-claim"]}>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -143,18 +152,26 @@ export function GuestRoom({ roomId }: { roomId: string }) {
               history.replaceState(history.state, "", location.pathname);
               setInvite(null);
             })
-            .catch((cause) => setError(errorText(cause)))
+            .catch((cause) =>
+              setError(
+                errorText(cause) === "Invite is unavailable."
+                  ? gt`This invite has expired, was revoked, or has been used. Ask for a new link.`
+                  : errorText(cause),
+              ),
+            )
             .finally(() => setBusy(false));
         }}
       >
         <MessagesSquare size={30} />
-        <h1>Join a room</h1>
+        <h1>
+          <T>Join a room</T>
+        </h1>
         <label>
-          Display name
+          <T>Display name</T>
           <input name="displayName" required maxLength={256} autoFocus />
         </label>
-        <button className="rooms-primary" disabled={busy}>
-          Join room
+        <button className={styles["rooms-primary"]} disabled={busy}>
+          <T>Join room</T>
         </button>
         {error && <p role="alert">{error}</p>}
       </form>
@@ -164,113 +181,146 @@ export function GuestRoom({ roomId }: { roomId: string }) {
 
 type Draft = { agentId: string; replyToMessageId: string; body: string };
 function RoomView({ id, client, back }: { id: string; client: RoomClient; back?: () => void }) {
+  const gt = useGT();
   const [details, setDetails] = useState<Details>();
   const [people, setPeople] = useState<People>();
   const [selected, setSelected] = useState<string>();
   const [error, setError] = useState("");
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [railOpen, setRailOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [channelError, setChannelError] = useState("");
   const [creating, setCreating] = useState(false);
   const base = `/${encodeURIComponent(id)}`;
-  const refresh = useCallback(async () => {
+  const refresh = async () => {
     const [next, roster] = await Promise.all([
       client.json<Details>(base),
       client.json<People>(base + "/people"),
     ]);
     setDetails(next);
     setPeople(roster);
-  }, [base, client]);
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the current room and roster.
   useEffect(() => {
-    void refresh().catch((cause) => setError(errorText(cause)));
+    void Promise.resolve()
+      .then(refresh)
+      .catch((cause) => setError(errorText(cause)));
   }, [refresh]);
   if (!details || !people)
-    return <main className="rooms rooms-directory">{error || "Loading room…"}</main>;
+    return (
+      <main className={styles["rooms"] + " " + styles["rooms-directory"]}>
+        {error || gt`Loading room…`}
+      </main>
+    );
   const { room, member, channels, agents, unread } = details;
   const channel = channels.find((entry) => entry.id === selected) ?? channels[0];
   const canManage = member.role === "owner" || member.role === "admin";
   return (
-    <main className="rooms rooms-workspace">
-      <aside className="rooms-rail">
-        <div className="rooms-brand">
+    <main className={styles["rooms"] + " " + styles["rooms-workspace"]}>
+      <aside id="room-channels" data-open={railOpen} className={styles["rooms-rail"]}>
+        <div className={styles["rooms-brand"]}>
           <MessagesSquare size={19} />
           <span>{room.name}</span>
         </div>
         {back && (
-          <button className="rooms-quiet" onClick={back}>
-            <ArrowLeft size={15} /> All rooms
+          <button className={styles["rooms-quiet"]} onClick={back}>
+            <ArrowLeft size={15} /> <T>All rooms</T>
           </button>
         )}
-        <div className="rooms-rail-label">
-          Channels{" "}
+        <div className={styles["rooms-rail-label"]}>
+          <T>Channels</T>{" "}
           {canManage && (
-            <button aria-label="Create channel" onClick={() => setCreating(!creating)}>
+            <button aria-label={gt`Create channel`} onClick={() => setCreating(!creating)}>
               <Plus size={16} />
             </button>
           )}
         </div>
         {creating && (
           <form
-            className="rooms-channel-form"
+            className={styles["rooms-channel-form"]}
             onSubmit={(event) => {
               event.preventDefault();
               const name = String(new FormData(event.currentTarget).get("name")).trim();
+              if (!name) {
+                setChannelError(gt`Enter a channel name.`);
+                return;
+              }
+              setAdding(true);
+              setChannelError("");
               void client
                 .json<RoomChannel>(base + "/channels", "POST", { name, slug: slug(name) })
                 .then(async (created) => {
                   await refresh();
                   setSelected(created.id);
+                  setRailOpen(false);
                   setCreating(false);
                 })
-                .catch((cause) => setError(errorText(cause)));
+                .catch((cause) => setChannelError(errorText(cause)))
+                .finally(() => setAdding(false));
             }}
           >
             <input
-              aria-label="Channel name"
+              aria-label={gt`Channel name`}
               name="name"
               required
-              placeholder="Channel name"
+              placeholder={gt`Channel name`}
               autoFocus
             />
-            <button>Add</button>
+            <button disabled={adding}>{adding ? gt`Creating…` : gt`Create channel`}</button>
+            {channelError && <p role="alert">{channelError}</p>}
           </form>
         )}
         {channels.map((entry) => (
           <button
             key={entry.id}
             aria-current={entry.id === channel?.id ? "page" : undefined}
-            className="rooms-channel"
-            onClick={() => setSelected(entry.id)}
+            className={styles["rooms-channel"]}
+            onClick={() => {
+              setSelected(entry.id);
+              setRailOpen(false);
+            }}
           >
             <Hash size={16} />
             {entry.name}
             {entry.id !== channel?.id && unread.includes(entry.id) && (
-              <span className="rooms-unread" aria-label="Unread" />
+              <span className={styles["rooms-unread"]} aria-label={gt`Unread`} />
             )}
           </button>
         ))}
-        <div className="rooms-identity">
-          <span className="rooms-avatar">{member.displayName.slice(0, 1)}</span>
+        <div className={styles["rooms-identity"]}>
+          <span className={styles["rooms-avatar"]}>{member.displayName.slice(0, 1)}</span>
           <div>
             {member.displayName}
             <small>{member.role}</small>
           </div>
         </div>
       </aside>
-      <section className="rooms-main">
-        <header className="rooms-header">
+      <section className={styles["rooms-main"]}>
+        <header className={styles["rooms-header"]}>
+          <button
+            className={styles["rail-toggle"]}
+            aria-controls="room-channels"
+            aria-expanded={railOpen}
+            onClick={() => setRailOpen(!railOpen)}
+          >
+            <T>Channels</T>
+          </button>
           <Hash size={21} />
           <div>
             <h1>{channel?.name ?? room.name}</h1>
             {channel?.topic && <p>{channel.topic}</p>}
           </div>
-          <span className="rooms-member-count">{people.members.length} people</span>
+          <span className={styles["rooms-member-count"]}>
+            {people.members.length} <T>people</T>
+          </span>
           {canManage && (
             <button onClick={() => setInviteOpen(true)}>
-              <UserPlus size={16} /> Invite
+              <UserPlus size={16} /> <T>Invite</T>
             </button>
           )}
         </header>
         {error && (
-          <p className="rooms-error" role="alert">
+          <p className={styles["rooms-error"]} role="alert">
             {error}
           </p>
         )}
@@ -320,6 +370,7 @@ function Timeline({
   refresh: () => Promise<void>;
   owner: boolean;
 }) {
+  const gt = useGT();
   const environmentId = useAtomValue(primaryEnvironmentIdAtom);
   const [messages, setMessages] = useState<RoomMessage[]>([]);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
@@ -335,6 +386,7 @@ function Timeline({
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const path = `/${channel.roomId}/channels/${channel.id}`;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the channel event stream connected until unmount.
   useEffect(() => {
     const controller = new AbortController();
     let cursor = 0;
@@ -384,6 +436,7 @@ function Timeline({
   }, [client, path, refresh]);
 
   const lastSeq = messages.at(-1)?.seq;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Mark visible messages read on document visibility changes.
   useEffect(() => {
     if (!lastSeq) return;
     const markRead = () => {
@@ -396,8 +449,10 @@ function Timeline({
     return () => document.removeEventListener("visibilitychange", markRead);
   }, [client, path, lastSeq]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follow incoming content in the timeline DOM.
   useEffect(() => {
-    if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+    if ((messages.length || Object.keys(drafts).length) && follow.current && scroll.current)
+      scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [messages, drafts]);
 
   const mention = dismissed ? null : /(?:^|\s)@([\w-]*)$/.exec(text.slice(0, caret));
@@ -407,7 +462,7 @@ function Timeline({
           key: person.id,
           name: person.displayName,
           insert: `@[${person.displayName.replaceAll("]", "")}]`,
-          badge: "Person",
+          badge: gt`Person`,
           icon: false,
         })),
         ...agents
@@ -416,7 +471,7 @@ function Timeline({
             key: agent.id,
             name: `@${agent.handle}`,
             insert: `@${agent.handle}`,
-            badge: `${agent.sourceKind === "byok_openai" ? "OpenAI API" : agent.displayName} · ${agent.model}`,
+            badge: `${agent.sourceKind === "byok_openai" ? gt`OpenAI API` : agent.displayName} · ${agent.model}`,
             icon: true,
           })),
       ].filter((entry) =>
@@ -463,20 +518,23 @@ function Timeline({
   return (
     <>
       <div
-        className="rooms-timeline"
+        className={styles["rooms-timeline"]}
         ref={scroll}
         onScroll={(event) => {
           const element = event.currentTarget;
           follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
         }}
       >
-        <div className="rooms-messages">
-          <div className="rooms-channel-start">
+        <div className={styles["rooms-messages"]}>
+          <div className={styles["rooms-channel-start"]}>
             <span>
               <Hash size={24} />
             </span>
             <h2>#{channel.name}</h2>
-            <p>This is the start of #{channel.name}.</p>
+            <p>
+              <T>This is the start of #</T>
+              {channel.name}.
+            </p>
           </div>
           {messages
             .filter(
@@ -490,17 +548,21 @@ function Timeline({
               const isRunning = Boolean(message.linkedThreadId && !message.linkedRunId);
               return (
                 <article
-                  className={`rooms-message ${isAgent ? "rooms-agent-card" : ""}`}
+                  className={`${styles["rooms-message"]} ${isAgent ? styles["rooms-agent-card"] : ""}`}
                   key={message.id}
                 >
-                  <span className={`rooms-avatar ${isAgent ? "rooms-agent-avatar" : ""}`}>
+                  <span
+                    className={`${styles["rooms-avatar"]} ${isAgent ? styles["rooms-agent-avatar"] : ""}`}
+                  >
                     {isAgent ? <Bot size={17} /> : message.authorNameSnapshot.slice(0, 1)}
                   </span>
-                  <div className="rooms-message-content">
-                    <div className="rooms-message-meta">
+                  <div className={styles["rooms-message-content"]}>
+                    <div className={styles["rooms-message-meta"]}>
                       <strong>{message.authorNameSnapshot}</strong>
                       {isAgent && (
-                        <span className="rooms-badge">{isRunning ? "In progress" : "Agent"}</span>
+                        <span className={styles["rooms-badge"]}>
+                          {isRunning ? gt`In progress` : gt`Agent`}
+                        </span>
                       )}
                       <time dateTime={message.createdAt}>
                         {new Date(message.createdAt).toLocaleTimeString([], {
@@ -509,7 +571,7 @@ function Timeline({
                         })}
                       </time>
                     </div>
-                    <div className="rooms-body">
+                    <div className={styles["rooms-body"]}>
                       {message.bodyMarkdown.replace(/@\[([^\]]+)\]/g, "@$1")}
                     </div>
                     {owner && environmentId && message.linkedThreadId && (
@@ -517,7 +579,7 @@ function Timeline({
                         to="/$environmentId/$threadId"
                         params={{ environmentId, threadId: message.linkedThreadId }}
                       >
-                        Open Live Thread ↗
+                        <T>Open Live Thread ↗</T>
                       </Link>
                     )}
                   </div>
@@ -525,40 +587,51 @@ function Timeline({
               );
             })}
           {Object.entries(drafts).map(([key, draft]) => (
-            <article className="rooms-message rooms-agent-card" key={key}>
-              <span className="rooms-avatar rooms-agent-avatar">
+            <article
+              className={styles["rooms-message"] + " " + styles["rooms-agent-card"]}
+              key={key}
+            >
+              <span className={styles["rooms-avatar"] + " " + styles["rooms-agent-avatar"]}>
                 <Bot size={17} />
               </span>
-              <div className="rooms-message-content">
-                <div className="rooms-message-meta">
+              <div className={styles["rooms-message-content"]}>
+                <div className={styles["rooms-message-meta"]}>
                   <strong>
-                    {agents.find((agent) => agent.id === draft.agentId)?.displayName ?? "Agent"}
+                    {agents.find((agent) => agent.id === draft.agentId)?.displayName ?? gt`Agent`}
                   </strong>
-                  <span className="rooms-badge">Responding</span>
+                  <span className={styles["rooms-badge"]}>
+                    <T>Responding</T>
+                  </span>
                 </div>
-                <div className="rooms-body">{draft.body}</div>
+                <div className={styles["rooms-body"]}>{draft.body}</div>
               </div>
             </article>
           ))}
         </div>
       </div>
-      <footer className="rooms-footer">
+      <footer className={styles["rooms-footer"]}>
         {error && (
-          <p className="rooms-error" role="alert">
+          <p className={styles["rooms-error"]} role="alert">
             {error}
           </p>
         )}
-        {!connected && <small>Connecting to room…</small>}
+        {!connected && (
+          <small>
+            <T>Connecting to room…</T>
+          </small>
+        )}
         {member.role === "viewer" ? (
-          <small>You have view access to this room.</small>
+          <small>
+            <T>You have view access to this room.</T>
+          </small>
         ) : (
-          <form className="rooms-composer" onSubmit={send}>
+          <form className={styles["rooms-composer"]} onSubmit={send}>
             {options.length > 0 && (
               <div
-                className="rooms-mentions"
+                className={styles["rooms-mentions"]}
                 id="room-mentions"
                 role="listbox"
-                aria-label="Mention suggestions"
+                aria-label={gt`Mention suggestions`}
               >
                 {options.map((entry, index) => (
                   <button
@@ -570,7 +643,9 @@ function Timeline({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => choose(entry)}
                   >
-                    <span className={`rooms-avatar ${entry.icon ? "rooms-agent-avatar" : ""}`}>
+                    <span
+                      className={`${styles["rooms-avatar"]} ${entry.icon ? styles["rooms-agent-avatar"] : ""}`}
+                    >
                       {entry.icon ? <Bot size={15} /> : entry.name.slice(0, 1)}
                     </span>
                     <span>
@@ -583,14 +658,14 @@ function Timeline({
             )}
             <textarea
               ref={input}
-              aria-label={`Message #${channel.name}`}
+              aria-label={gt`Message #${channel.name}`}
               aria-autocomplete="list"
               aria-controls={options.length ? "room-mentions" : undefined}
               aria-activedescendant={options.length ? `room-mention-${active}` : undefined}
               rows={2}
               maxLength={16000}
               readOnly={sending}
-              placeholder={`Message #${channel.name}`}
+              placeholder={gt`Message #${channel.name}`}
               value={text}
               onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
               onChange={(event) => {
@@ -602,25 +677,24 @@ function Timeline({
               }}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing) return;
-                if (options.length && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+                const action = mentionKey(event.key, event.shiftKey, active, options.length);
+                if (action) {
                   event.preventDefault();
-                  setActive(
-                    (index) =>
-                      (index + (event.key === "ArrowDown" ? 1 : options.length - 1)) %
-                      options.length,
-                  );
-                } else if (options.length && event.key === "Escape") setDismissed(true);
-                else if (event.key === "Enter" && !event.shiftKey) {
+                  if (action.move !== undefined) setActive(action.move);
+                  else if (action.dismiss) setDismissed(true);
+                  else if (action.choose !== undefined) {
+                    const entry = options[action.choose];
+                    if (entry) choose(entry);
+                  }
+                } else if (event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
-                  const entry = options[active];
-                  if (entry) choose(entry);
-                  else event.currentTarget.form?.requestSubmit();
+                  event.currentTarget.form?.requestSubmit();
                 }
               }}
             />
             <button
-              className="rooms-primary"
-              aria-label="Send message"
+              className={styles["rooms-primary"]}
+              aria-label={gt`Send message`}
               disabled={sending || !text.trim()}
             >
               <Send size={17} />

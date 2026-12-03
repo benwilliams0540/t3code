@@ -1,3 +1,5 @@
+import { T, useGT } from "gt-react";
+import styles from "./rooms.module.css";
 import type { Room, RoomAgent, RoomMember } from "@t3tools/contracts";
 import { Copy, KeyRound, Bot, Users, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
@@ -26,9 +28,12 @@ export function RoomInviteDialog({
   refresh,
   close,
 }: Props) {
+  const gt = useGT();
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<"people" | "agents">("people");
   const [link, setLink] = useState("");
+  const [revealed, setRevealed] = useState(false);
+  const [openedAt] = useState(Date.now);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -36,9 +41,11 @@ export function RoomInviteDialog({
   const [providerId, setProviderId] = useState("");
   const [preset, setPreset] = useState("openai");
   const owner = role === "owner";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open the native modal when mounted.
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the external provider registry while its tab is open.
   useEffect(() => {
     if (tab !== "agents" || !owner) return;
     let active = true;
@@ -58,7 +65,7 @@ export function RoomInviteDialog({
   const pending = people.invites.filter(
     (invite) =>
       !invite.revokedAt &&
-      (!invite.expiresAt || Date.parse(invite.expiresAt) > Date.now()) &&
+      (!invite.expiresAt || Date.parse(invite.expiresAt) > openedAt) &&
       (invite.maxUses === null || invite.useCount < invite.maxUses),
   );
   const mutate = async (action: () => Promise<unknown>) => {
@@ -92,6 +99,7 @@ export function RoomInviteDialog({
         created.origin ?? new URL(client.address("/"), location.origin),
       );
       setLink(address.href);
+      setRevealed(false);
       setCopied(false);
     });
   };
@@ -127,7 +135,7 @@ export function RoomInviteDialog({
 
   return (
     <dialog
-      className="rooms rooms-dialog"
+      className={styles["rooms"] + " " + styles["rooms-dialog"]}
       ref={dialog}
       aria-labelledby="rooms-invite-title"
       onClose={close}
@@ -135,17 +143,21 @@ export function RoomInviteDialog({
         if (event.target === dialog.current) close();
       }}
     >
-      <div className="rooms-dialog-content">
+      <div className={styles["rooms-dialog-content"]}>
         <header>
           <div>
-            <h2 id="rooms-invite-title">Invite to {room.name}</h2>
-            <p>Manage who can join this room.</p>
+            <h2 id="rooms-invite-title">
+              <T>Invite to</T> {room.name}
+            </h2>
+            <p>
+              <T>Manage who can join this room.</T>
+            </p>
           </div>
-          <button aria-label="Close invite" onClick={close}>
+          <button aria-label={gt`Close invite`} onClick={close}>
             <X size={19} />
           </button>
         </header>
-        <div className="rooms-tabs" aria-label="Invite options">
+        <div className={styles["rooms-tabs"]} aria-label={gt`Invite options`}>
           <button
             aria-pressed={tab === "people"}
             onClick={() => {
@@ -153,7 +165,7 @@ export function RoomInviteDialog({
               setError("");
             }}
           >
-            <Users size={16} /> People
+            <Users size={16} /> <T>People</T>
           </button>
           <button
             aria-pressed={tab === "agents"}
@@ -162,76 +174,101 @@ export function RoomInviteDialog({
               setError("");
             }}
           >
-            <Bot size={16} /> Agents
+            <Bot size={16} /> <T>Agents</T>
           </button>
         </div>
         {error && (
-          <p className="rooms-error" role="alert">
+          <p className={styles["rooms-error"]} role="alert">
             {error}
           </p>
         )}
         {tab === "people" ? (
           <>
-            <form className="rooms-invite-form" onSubmit={invite}>
-              <h3>Share an invite link</h3>
-              <div className="rooms-fields">
+            <form className={styles["rooms-invite-form"]} onSubmit={invite}>
+              <h3>
+                <T>Share an invite link</T>
+              </h3>
+              <div className={styles["rooms-fields"]}>
                 <label>
-                  Role
+                  <T>Role</T>
                   <select name="role">
-                    <option value="member">Member</option>
-                    <option value="viewer">Viewer</option>
-                    {owner && <option value="admin">Admin</option>}
+                    <option value="member">
+                      <T>Member</T>
+                    </option>
+                    <option value="viewer">
+                      <T>Viewer</T>
+                    </option>
+                    {owner && (
+                      <option value="admin">
+                        <T>Admin</T>
+                      </option>
+                    )}
                   </select>
                 </label>
                 <label>
-                  Uses
+                  <T>Uses</T>
                   <select name="uses">
-                    <option value="single">Single use</option>
-                    <option value="multi">Multiple uses</option>
+                    <option value="single">
+                      <T>Single use</T>
+                    </option>
+                    <option value="multi">
+                      <T>Multiple uses</T>
+                    </option>
                   </select>
                 </label>
                 <label>
-                  Expires
+                  <T>Expires</T>
                   <select name="expiry">
-                    <option value="1">24 hours</option>
-                    <option value="7">7 days</option>
-                    <option value="0">Never</option>
+                    <option value="1">
+                      <T>24 hours</T>
+                    </option>
+                    <option value="7">
+                      <T>7 days</T>
+                    </option>
+                    <option value="0">
+                      <T>Never</T>
+                    </option>
                   </select>
                 </label>
               </div>
-              <button className="rooms-primary" disabled={busy}>
-                Generate invite link
+              <button className={styles["rooms-primary"]} disabled={busy}>
+                <T>Generate invite link</T>
               </button>
             </form>
             {link && (
-              <div className="rooms-copy">
+              <div className={styles["rooms-copy"]}>
                 <input
-                  aria-label="Invite link"
+                  aria-label={gt`Invite link`}
+                  type={revealed ? "text" : "password"}
                   value={link}
                   readOnly
                   onFocus={(event) => event.currentTarget.select()}
                 />
+                <button onClick={() => setRevealed(!revealed)}>
+                  {revealed ? gt`Hide` : gt`Reveal`}
+                </button>
                 <button
+                  aria-live="polite"
                   onClick={() =>
-                    void navigator.clipboard
-                      .writeText(link)
+                    void Promise.resolve()
+                      .then(() => navigator.clipboard.writeText(link))
                       .then(() => setCopied(true))
-                      .catch(() => setError("Clipboard unavailable. Select the link to copy it."))
+                      .catch(() => setError(gt`Clipboard unavailable. Select the link to copy it.`))
                   }
                 >
-                  <Copy size={15} /> {copied ? "Copied" : "Copy link"}
+                  <Copy size={15} /> {copied ? gt`Copied!` : gt`Copy link`}
                 </button>
               </div>
             )}
             <h3>
-              Active members <small>{people.members.length}</small>
+              <T>Active members</T> <small>{people.members.length}</small>
             </h3>
-            <div className="rooms-list">
+            <div className={styles["rooms-list"]}>
               {people.members.map((member) => (
                 <div key={member.id}>
-                  <span className="rooms-avatar">{member.displayName.slice(0, 1)}</span>
+                  <span className={styles["rooms-avatar"]}>{member.displayName.slice(0, 1)}</span>
                   <strong>{member.displayName}</strong>
-                  <span className="rooms-badge">{member.role}</span>
+                  <span className={styles["rooms-badge"]}>{member.role}</span>
                   {member.role !== "owner" && (owner || member.role !== "admin") && (
                     <button
                       disabled={busy}
@@ -239,27 +276,33 @@ export function RoomInviteDialog({
                         void mutate(() => client.json(base + "/members/" + member.id, "DELETE"))
                       }
                     >
-                      Revoke
+                      <T>Revoke</T>
                     </button>
                   )}
                 </div>
               ))}
             </div>
             <h3>
-              Pending invites <small>{pending.length}</small>
+              <T>Pending invites</T> <small>{pending.length}</small>
             </h3>
-            <div className="rooms-list">
-              {pending.length === 0 && <p>No pending invites.</p>}
+            <div className={styles["rooms-list"]}>
+              {pending.length === 0 && (
+                <p>
+                  <T>No pending invites.</T>
+                </p>
+              )}
               {pending.map((entry) => (
                 <div key={entry.id}>
-                  <strong>{entry.role} invite</strong>
+                  <strong>
+                    {entry.role} <T>invite</T>
+                  </strong>
                   <span>
-                    {entry.maxUses ? `${entry.useCount}/${entry.maxUses} used` : "Multiple uses"}
+                    {entry.maxUses ? `${entry.useCount}/${entry.maxUses} used` : gt`Multiple uses`}
                   </span>
                   <span>
                     {entry.expiresAt
                       ? new Date(entry.expiresAt).toLocaleDateString()
-                      : "Never expires"}
+                      : gt`Never expires`}
                   </span>
                   {(owner || entry.role !== "admin") && (
                     <button
@@ -271,7 +314,7 @@ export function RoomInviteDialog({
                         })
                       }
                     >
-                      Revoke
+                      <T>Revoke</T>
                     </button>
                   )}
                 </div>
@@ -281,20 +324,20 @@ export function RoomInviteDialog({
         ) : (
           <>
             {owner && (
-              <div className="rooms-agent-forms">
+              <div className={styles["rooms-agent-forms"]}>
                 <form onSubmit={(event) => addAgent(event, true)}>
                   <h3>
-                    <Bot size={16} /> Already-authed T3 Providers
+                    <Bot size={16} /> <T>Already-authed T3 Providers</T>
                   </h3>
                   <label>
-                    Provider
+                    <T>Provider</T>
                     <select
                       value={selected?.id ?? ""}
                       onChange={(event) => setProviderId(event.target.value)}
                     >
                       {!selected && (
                         <option value="">
-                          {providers ? "No signed-in providers" : "Loading providers…"}
+                          {providers ? gt`No signed-in providers` : gt`Loading providers…`}
                         </option>
                       )}
                       {providers?.map((provider) => (
@@ -305,13 +348,13 @@ export function RoomInviteDialog({
                     </select>
                   </label>
                   <label>
-                    Model
+                    <T>Model</T>
                     <input
                       key={selected?.id}
                       name="model"
                       list="room-provider-models"
                       defaultValue={selected?.models[0]?.slug ?? ""}
-                      placeholder="Select or enter a model"
+                      placeholder={gt`Select or enter a model`}
                       required
                     />
                   </label>
@@ -323,104 +366,135 @@ export function RoomInviteDialog({
                     ))}
                   </datalist>
                   <label>
-                    @handle
+                    <T>@handle</T>
                     <input
                       name="handle"
-                      placeholder="codex"
+                      placeholder={gt`codex`}
                       pattern="[a-z0-9][a-z0-9\-]{0,63}"
                       required
                     />
                   </label>
                   <label>
-                    Runtime ceiling
+                    <T>Runtime ceiling</T>
                     <select name="ceiling">
-                      <option value="approval_required">Approval required</option>
-                      <option value="auto_accept_edits">Auto-accept edits</option>
-                      <option value="auto">Auto</option>
+                      <option value="approval_required">
+                        <T>Approval required</T>
+                      </option>
+                      <option value="auto_accept_edits">
+                        <T>Auto-accept edits</T>
+                      </option>
+                      <option value="auto">
+                        <T>Auto</T>
+                      </option>
                     </select>
                   </label>
-                  <label className="rooms-checkbox">
-                    <input type="checkbox" name="allowMemberInvoke" /> Allow member mentions
+                  <label className={styles["rooms-checkbox"]}>
+                    <input type="checkbox" name="allowMemberInvoke" /> <T>Allow member mentions</T>
                   </label>
-                  {!room.projectId && <p>This room needs a project to add T3 providers.</p>}
-                  <button className="rooms-primary" disabled={busy || !selected || !room.projectId}>
-                    Add T3 provider
+                  {!room.projectId && (
+                    <p>
+                      <T>This room needs a project to add T3 providers.</T>
+                    </p>
+                  )}
+                  <button
+                    className={styles["rooms-primary"]}
+                    disabled={busy || !selected || !room.projectId}
+                  >
+                    <T>Add T3 provider</T>
                   </button>
                 </form>
                 <form onSubmit={(event) => addAgent(event, false)}>
                   <h3>
-                    <KeyRound size={16} /> Bring an API Key <small>OpenAI SDK</small>
+                    <KeyRound size={16} /> <T>Bring an API Key</T>{" "}
+                    <small>
+                      <T>OpenAI SDK</T>
+                    </small>
                   </h3>
                   <label>
-                    Preset
+                    <T>Preset</T>
                     <select value={preset} onChange={(event) => setPreset(event.target.value)}>
-                      <option value="openai">OpenAI</option>
-                      <option value="openrouter">OpenRouter</option>
-                      <option value="custom">Custom URL</option>
+                      <option value="openai">
+                        <T>OpenAI</T>
+                      </option>
+                      <option value="openrouter">
+                        <T>OpenRouter</T>
+                      </option>
+                      <option value="custom">
+                        <T>Custom URL</T>
+                      </option>
                     </select>
                   </label>
                   {preset === "custom" && (
                     <label>
-                      Base URL
+                      <T>Base URL</T>
                       <input
                         name="baseURL"
                         type="url"
-                        placeholder="https://api.example.com/v1"
+                        placeholder={gt`https://api.example.com/v1`}
                         required
                       />
                     </label>
                   )}
                   <label>
-                    API key
+                    <T>API key</T>
                     <input
                       name="apiKey"
                       type="password"
-                      placeholder="Paste your API key"
+                      placeholder={gt`Paste your API key`}
                       autoComplete="new-password"
                       maxLength={4096}
                       required
                     />
                   </label>
                   <label>
-                    Model
-                    <input name="model" placeholder="gpt-5" required />
+                    <T>Model</T>
+                    <input name="model" placeholder={gt`gpt-5`} required />
                   </label>
                   <label>
-                    @handle
+                    <T>@handle</T>
                     <input
                       name="handle"
-                      placeholder="research"
+                      placeholder={gt`research`}
                       pattern="[a-z0-9][a-z0-9\-]{0,63}"
                       required
                     />
                   </label>
                   <label>
-                    Persona prompt <small>Optional</small>
+                    <T>Persona prompt</T>{" "}
+                    <small>
+                      <T>Optional</T>
+                    </small>
                     <textarea
                       name="systemPrompt"
                       rows={2}
-                      placeholder="How should this agent help?"
+                      placeholder={gt`How should this agent help?`}
                     />
                   </label>
-                  <button className="rooms-primary" disabled={busy}>
-                    Add API agent
+                  <button className={styles["rooms-primary"]} disabled={busy}>
+                    <T>Add API agent</T>
                   </button>
                 </form>
               </div>
             )}
             <h3>
-              Room agents <small>{agents.length}</small>
+              <T>Room agents</T> <small>{agents.length}</small>
             </h3>
-            <div className="rooms-list">
-              {agents.length === 0 && <p>No agents in this room.</p>}
+            <div className={styles["rooms-list"]}>
+              {agents.length === 0 && (
+                <p>
+                  <T>No agents in this room.</T>
+                </p>
+              )}
               {agents.map((agent) => (
                 <div key={agent.id}>
-                  <span className="rooms-avatar rooms-agent-avatar">
+                  <span className={styles["rooms-avatar"] + " " + styles["rooms-agent-avatar"]}>
                     <Bot size={16} />
                   </span>
                   <strong>@{agent.handle}</strong>
                   <span>{agent.model}</span>
-                  <span className="rooms-badge">{agent.disabledAt ? "Disabled" : "Enabled"}</span>
+                  <span className={styles["rooms-badge"]}>
+                    {agent.disabledAt ? gt`Disabled` : gt`Enabled`}
+                  </span>
                   {owner && (
                     <button
                       disabled={busy}
@@ -432,7 +506,7 @@ export function RoomInviteDialog({
                         )
                       }
                     >
-                      {agent.disabledAt ? "Enable" : "Disable"}
+                      {agent.disabledAt ? gt`Enable` : gt`Disable`}
                     </button>
                   )}
                 </div>

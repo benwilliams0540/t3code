@@ -479,30 +479,34 @@
   color: var(--destructive);
   padding: 4px 8px;
 }
-@media (max-width: 560px) {
+.rooms .rail-toggle {
+  display: none;
+}
+@media (max-width: 767px) {
   .rooms-workspace {
-    flex-direction: column;
+    position: relative;
+  }
+  .rooms .rail-toggle {
+    display: inline-flex;
   }
   .rooms-rail {
-    flex-direction: row;
-    align-items: center;
-    width: 100%;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-  }
-  .rooms-rail > * {
-    flex-shrink: 0;
-  }
-  .rooms-rail-label {
-    margin: 0;
-  }
-  .rooms-identity {
     display: none;
+    position: absolute;
+    inset: 62px auto 0 0;
+    width: min(80%, 260px);
+    z-index: 3;
   }
-  .rooms-main {
-    min-height: 0;
+  .rooms-rail[data-open="true"] {
+    display: flex;
   }
   .rooms-header {
-    padding-inline: 10px;
+    padding-inline: 8px;
+    gap: 5px;
+  }
+  .rooms-member-count {
+    display: none;
+  }
+  .rooms-header button:last-child {
+    margin-left: auto;
   }
 }
