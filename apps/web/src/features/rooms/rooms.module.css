@@ -576,3 +576,28 @@
     border-bottom: 1px solid var(--border);
   }
 }
+
+.rooms-roster {
+  position: relative;
+  margin-left: auto;
+}
+.rooms-roster summary {
+  cursor: pointer;
+}
+.rooms-roster ul {
+  position: absolute;
+  z-index: 4;
+  right: 0;
+  min-width: 14rem;
+  max-height: 60vh;
+  overflow: auto;
+  background: var(--popover, #20232b);
+  padding: 1rem;
+  border-radius: 0.5rem;
+  list-style: none;
+}
+.rooms-roster li {
+  display: flex;
+  gap: 1rem;
+  justify-content: space-between;
+}

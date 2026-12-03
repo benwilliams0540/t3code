@@ -113,9 +113,9 @@ const make = Effect.gen(function* () {
     }
     const token = yield* auth.issue("invite");
     const id = NodeCrypto.randomUUID();
-    yield* sql`INSERT INTO room_invites (id, room_id, token_hash, role, max_uses, expires_at, created_by)
+    yield* sql`INSERT INTO room_invites (id, room_id, token_hash, role, max_uses, expires_at, created_by, label)
       VALUES (${id}, ${member.roomId}, ${hashToken(token)}, ${input.role}, ${input.maxUses ?? null},
-        ${timestamp === null ? null : new Date(timestamp).toISOString()}, ${member.id})`;
+        ${timestamp === null ? null : new Date(timestamp).toISOString()}, ${member.id}, ${input.label?.trim() || null})`;
     return { id, token };
   });
 

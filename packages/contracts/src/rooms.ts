@@ -56,11 +56,13 @@ export const RoomMember = S.Struct({
   revokedAt: S.NullOr(text),
 });
 export const RoomInviteCreate = S.Struct({
+  label: S.optional(S.String.check(S.isMaxLength(160))),
   role: RoomInviteRole,
   maxUses: S.optional(S.Int.check(S.isGreaterThan(0))),
   expiresAt: S.optional(S.String),
 });
 export const RoomInvite = S.Struct({
+  label: S.NullOr(S.String),
   id: text,
   roomId: text,
   role: RoomInviteRole,

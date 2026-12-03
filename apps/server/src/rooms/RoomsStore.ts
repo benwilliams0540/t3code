@@ -21,7 +21,7 @@ export const makeRoomsStore = Effect.gen(function* () {
     "id, room_id AS roomId, display_name AS displayName, role, joined_at AS joinedAt, revoked_at AS revokedAt",
   );
   const inviteFields = sql.literal(
-    "id, room_id AS roomId, role, max_uses AS maxUses, use_count AS useCount, expires_at AS expiresAt, revoked_at AS revokedAt",
+    "id, room_id AS roomId, role, label, max_uses AS maxUses, use_count AS useCount, expires_at AS expiresAt, revoked_at AS revokedAt",
   );
   const channelFields = sql.literal(
     "id, room_id AS roomId, slug, name, topic, default_agent_id AS defaultAgentId, position, created_at AS createdAt, archived_at AS archivedAt",

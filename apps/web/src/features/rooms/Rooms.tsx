@@ -215,6 +215,7 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
       </main>
     );
   const { room, member, channels, agents, unread } = details;
+  const activeAgents = agents.filter((agent) => !agent.disabledAt);
   const channel = channels.find((entry) => entry.id === selected) ?? channels[0];
   const canManage = member.role === "owner" || member.role === "admin";
   return (
@@ -312,9 +313,26 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
             <h1>{channel?.name ?? room.name}</h1>
             {channel?.topic && <p>{channel.topic}</p>}
           </div>
-          <span className={styles["rooms-member-count"]}>
-            {people.members.length} <T>people</T>
-          </span>
+          <details className={styles["rooms-roster"]}>
+            <summary>
+              {people.members.length} <T>people</T> · {activeAgents.length} <T>agents</T>
+            </summary>
+            <ul>
+              {people.members.map((person) => (
+                <li key={person.id}>
+                  {person.displayName} <small>{person.role}</small>
+                </li>
+              ))}
+              {activeAgents.map((agent) => (
+                <li key={agent.id}>
+                  @{agent.handle}{" "}
+                  <small>
+                    {agent.environmentId ?? agent.sourceKind} · {agent.model}
+                  </small>
+                </li>
+              ))}
+            </ul>
+          </details>
           {canManage && (
             <button onClick={() => setInviteOpen(true)}>
               <UserPlus size={16} /> <T>Invite</T>

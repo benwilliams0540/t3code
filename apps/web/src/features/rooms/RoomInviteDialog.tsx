@@ -102,6 +102,7 @@ export function RoomInviteDialog({
         "POST",
         {
           role: data.get("role"),
+          label: String(data.get("label") ?? ""),
           ...(data.get("uses") === "single" && { maxUses: 1 }),
           ...(days && { expiresAt: new Date(Date.now() + days * 86400000).toISOString() }),
         },
@@ -232,6 +233,10 @@ export function RoomInviteDialog({
                   </select>
                 </label>
                 <label>
+                  <T>Invite note (optional)</T>
+                  <input name="label" maxLength={160} />
+                </label>
+                <label>
                   <T>Uses</T>
                   <select name="uses">
                     <option value="single">
@@ -294,7 +299,33 @@ export function RoomInviteDialog({
                 <div key={member.id}>
                   <span className={styles["rooms-avatar"]}>{member.displayName.slice(0, 1)}</span>
                   <strong>{member.displayName}</strong>
-                  <span className={styles["rooms-badge"]}>{member.role}</span>
+                  {member.role !== "owner" && (owner || member.role !== "admin") ? (
+                    <select
+                      aria-label={gt`Role for ${member.displayName}`}
+                      disabled={busy}
+                      value={member.role}
+                      onChange={(event) => {
+                        const role = event.currentTarget.value;
+                        void mutate(() =>
+                          client.json(base + "/members/" + member.id, "PATCH", { role }),
+                        );
+                      }}
+                    >
+                      {owner && (
+                        <option value="admin">
+                          <T>Admin</T>
+                        </option>
+                      )}
+                      <option value="member">
+                        <T>Member</T>
+                      </option>
+                      <option value="viewer">
+                        <T>Viewer</T>
+                      </option>
+                    </select>
+                  ) : (
+                    <span className={styles["rooms-badge"]}>{member.role}</span>
+                  )}
                   {member.role !== "owner" && (owner || member.role !== "admin") && (
                     <button
                       disabled={busy}
@@ -320,14 +351,14 @@ export function RoomInviteDialog({
               {pending.map((entry) => (
                 <div key={entry.id}>
                   <strong>
-                    {entry.role} <T>invite</T>
+                    {entry.role} <T>invite</T> {entry.label}
                   </strong>
                   <span>
                     {entry.maxUses ? `${entry.useCount}/${entry.maxUses} used` : gt`Multiple uses`}
                   </span>
                   <span>
                     {entry.expiresAt
-                      ? new Date(entry.expiresAt).toLocaleDateString()
+                      ? gt`Expires ${new Date(entry.expiresAt).toLocaleString()}`
                       : gt`Never expires`}
                   </span>
                   {(owner || entry.role !== "admin") && (
