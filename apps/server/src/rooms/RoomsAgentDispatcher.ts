@@ -18,6 +18,7 @@ import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { isTerminalRunStatus } from "../orchestration-v2/ThreadManagementService.ts";
 import { makeByokOpenAiRunner } from "./ByokOpenAiRunner.ts";
+import type { makeRoomsPeerAgents } from "./RoomsPeerAgents.ts";
 import type { RoomsStore } from "./RoomsStore.ts";
 
 const modes = {
@@ -37,6 +38,7 @@ const mentionedHandles = (body: string) =>
 export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(function* (
   store: RoomsStore,
   publish: (event: RoomStreamEvent) => Effect.Effect<void>,
+  peers: Effect.Success<typeof makeRoomsPeerAgents>,
 ) {
   const runner = yield* makeByokOpenAiRunner;
   const orchestrator = yield* OrchestratorV2;
@@ -70,6 +72,7 @@ export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(fu
                   authorId: agent.id,
                   authorNameSnapshot: agent.displayName,
                   bodyMarkdown,
+                  linkedEnvironmentId: agent.environmentId,
                   linkedThreadId,
                   linkedRunId,
                 },
@@ -83,7 +86,23 @@ export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(fu
                 ),
               );
 
-          if (agent.sourceKind === "byok_openai" && agent.secretReference && agent.baseURL) {
+          if (agent.sourceKind === "peer_provider") {
+            yield* publish({
+              type: "agent.delta",
+              channelId: channel.id,
+              agentId: agent.id,
+              replyToMessageId: message.id,
+              delta: "",
+            });
+            const result = yield* peers.run(store, agent, message).pipe(
+              Effect.orElseSucceed(() => ({
+                reply: "The linked machine is unavailable or refused this turn.",
+                threadId: null,
+                runId: null,
+              })),
+            );
+            yield* append(result.reply, `${message.id}:final`, result.threadId, result.runId);
+          } else if (agent.sourceKind === "byok_openai" && agent.secretReference && agent.baseURL) {
             const history = yield* store.context(message.roomId, channel.id, message.seq);
             const emitDelta = (delta: string) =>
               publish({

@@ -8,6 +8,7 @@ import {
   RoomReadUpdate,
   RoomRedeem,
   RoomRoleUpdate,
+  RoomSettingsUpdate,
   RoomStreamEvent,
   roomSessionCookieName,
   type RoomMember,
@@ -97,7 +98,48 @@ const managers = ["owner", "admin"] as const;
 const writers = ["owner", "admin", "member"] as const;
 const channelPath = "/:roomId/channels/:channelId";
 
+const fileRoute = (action: "roots" | "list" | "read" | "git") =>
+  route(
+    "GET",
+    `/:roomId/files/${action}`,
+    Effect.gen(function* () {
+      const { service, room, member, request } = yield* access();
+      if (!room.projectId || (member.role !== "owner" && !room.allowMemberFiles)) {
+        return yield* Effect.fail(new RoomError(403, "Room files access denied."));
+      }
+      const query = new URL(request.url, "http://rooms.invalid").searchParams;
+      const body = yield* service.files
+        .browse(room.projectId, action, query)
+        .pipe(Effect.mapError(() => new RoomError(400, "Project path or file is unavailable.")));
+      return yield* json(body);
+    }),
+  );
+
 const routes = Layer.mergeAll(
+  fileRoute("roots"),
+  fileRoute("list"),
+  fileRoute("read"),
+  fileRoute("git"),
+  route(
+    "PATCH",
+    "/:roomId",
+    Effect.gen(function* () {
+      const { service, room } = yield* access(["owner"]);
+      const { allowMemberFiles } = yield* read(RoomSettingsUpdate);
+      yield* service.store
+        .sql`UPDATE rooms SET allow_member_files = ${allowMemberFiles ? 1 : 0} WHERE id = ${room.id}`;
+      yield* service.changed(room.id);
+      return empty();
+    }),
+  ),
+  route(
+    "GET",
+    "/:roomId/peer-providers",
+    Effect.gen(function* () {
+      const { service } = yield* access(["owner"]);
+      return yield* json(yield* service.peerProviders);
+    }),
+  ),
   route(
     "GET",
     "",

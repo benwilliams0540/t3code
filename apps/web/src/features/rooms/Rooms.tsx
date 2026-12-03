@@ -18,6 +18,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { useProjects } from "../../state/entities";
 import { roomClient, type RoomClient } from "./api";
+import { RoomFilesPanel } from "./RoomFilesPanel";
 import { RoomInviteDialog } from "./RoomInviteDialog";
 
 const ownerClient = roomClient(true);
@@ -186,6 +187,7 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
   const [people, setPeople] = useState<People>();
   const [selected, setSelected] = useState<string>();
   const [error, setError] = useState("");
+  const [filesOpen, setFilesOpen] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -324,17 +326,37 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
             {error}
           </p>
         )}
+        {room.projectId && (member.role === "owner" || room.allowMemberFiles) && (
+          <div className={styles["rooms-tabs"]} aria-label={gt`Room view`}>
+            <button aria-pressed={!filesOpen} onClick={() => setFilesOpen(false)}>
+              <T>Chat</T>
+            </button>
+            <button aria-pressed={filesOpen} onClick={() => setFilesOpen(true)}>
+              <T>Files &amp; Changes</T>
+            </button>
+          </div>
+        )}
+        {filesOpen && room.projectId && (member.role === "owner" || room.allowMemberFiles) && (
+          <RoomFilesPanel client={client} base={base} />
+        )}
         {channel && (
-          <Timeline
-            key={channel.id}
-            channel={channel}
-            client={client}
-            people={people}
-            agents={agents}
-            member={member}
-            refresh={refresh}
-            owner={Boolean(back)}
-          />
+          <div
+            className={styles["rooms-timeline-slot"]}
+            hidden={Boolean(
+              filesOpen && room.projectId && (member.role === "owner" || room.allowMemberFiles),
+            )}
+          >
+            <Timeline
+              key={channel.id}
+              channel={channel}
+              client={client}
+              people={people}
+              agents={agents}
+              member={member}
+              refresh={refresh}
+              owner={Boolean(back)}
+            />
+          </div>
         )}
       </section>
       {inviteOpen && (
@@ -471,7 +493,7 @@ function Timeline({
             key: agent.id,
             name: `@${agent.handle}`,
             insert: `@${agent.handle}`,
-            badge: `${agent.sourceKind === "byok_openai" ? gt`OpenAI API` : agent.displayName} · ${agent.model}`,
+            badge: `${agent.sourceKind === "byok_openai" ? gt`OpenAI API` : (agent.environmentId ?? agent.displayName)} · ${agent.model}`,
             icon: true,
           })),
       ].filter((entry) =>
@@ -577,7 +599,10 @@ function Timeline({
                     {owner && environmentId && message.linkedThreadId && (
                       <Link
                         to="/$environmentId/$threadId"
-                        params={{ environmentId, threadId: message.linkedThreadId }}
+                        params={{
+                          environmentId: message.linkedEnvironmentId ?? environmentId,
+                          threadId: message.linkedThreadId,
+                        }}
                       >
                         <T>Open Live Thread ↗</T>
                       </Link>

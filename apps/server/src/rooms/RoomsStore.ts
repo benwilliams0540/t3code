@@ -15,7 +15,7 @@ export const now = () => new Date().toISOString();
 export const makeRoomsStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const roomFields = sql.literal(
-    "id, slug, name, description, project_id AS projectId, visibility, created_at AS createdAt, archived_at AS archivedAt",
+    "id, slug, name, description, project_id AS projectId, allow_member_files AS allowMemberFiles, visibility, created_at AS createdAt, archived_at AS archivedAt",
   );
   const memberFields = sql.literal(
     "id, room_id AS roomId, display_name AS displayName, role, joined_at AS joinedAt, revoked_at AS revokedAt",
@@ -27,10 +27,10 @@ export const makeRoomsStore = Effect.gen(function* () {
     "id, room_id AS roomId, slug, name, topic, default_agent_id AS defaultAgentId, position, created_at AS createdAt, archived_at AS archivedAt",
   );
   const messageFields = sql.literal(
-    "id, room_id AS roomId, channel_id AS channelId, seq, reply_to_message_id AS replyToMessageId, author_kind AS authorKind, author_id AS authorId, author_name_snapshot AS authorNameSnapshot, body_markdown AS bodyMarkdown, linked_thread_id AS linkedThreadId, linked_run_id AS linkedRunId, created_at AS createdAt",
+    "id, room_id AS roomId, channel_id AS channelId, seq, reply_to_message_id AS replyToMessageId, author_kind AS authorKind, author_id AS authorId, author_name_snapshot AS authorNameSnapshot, body_markdown AS bodyMarkdown, linked_environment_id AS linkedEnvironmentId, linked_thread_id AS linkedThreadId, linked_run_id AS linkedRunId, created_at AS createdAt",
   );
   const agentFields = sql.literal(
-    "id, room_id AS roomId, handle, display_name AS displayName, model, source_kind AS sourceKind, provider_instance_id AS providerInstanceId, runtime_mode_ceiling AS runtimeModeCeiling, allow_member_invoke AS allowMemberInvoke",
+    "id, room_id AS roomId, handle, display_name AS displayName, model, source_kind AS sourceKind, environment_id AS environmentId, remote_project_id AS remoteProjectId, provider_instance_id AS providerInstanceId, runtime_mode_ceiling AS runtimeModeCeiling, allow_member_invoke AS allowMemberInvoke",
   );
   type AgentRow = Omit<RoomAgent, "allowMemberInvoke"> & { allowMemberInvoke: number };
   const agentFromRow = <A extends AgentRow>({ allowMemberInvoke, ...fields }: A) => ({
@@ -38,12 +38,24 @@ export const makeRoomsStore = Effect.gen(function* () {
     allowMemberInvoke: allowMemberInvoke === 1,
   });
 
+  type RoomRow = Omit<Room, "allowMemberFiles"> & { allowMemberFiles: number };
+  const roomFromRow = <A extends RoomRow>({ allowMemberFiles, ...fields }: A) => ({
+    ...fields,
+    allowMemberFiles: allowMemberFiles === 1,
+  });
+
   return {
     sql,
-    room: (id: string) => sql<Room & { ownerSubject: string }>`
-      SELECT ${roomFields}, owner_subject AS ownerSubject FROM rooms WHERE id = ${id} AND archived_at IS NULL`,
-    listRooms: (subject: string) => sql<Room>`
-      SELECT ${roomFields} FROM rooms WHERE owner_subject = ${subject} AND archived_at IS NULL ORDER BY created_at`,
+    room: (id: string) =>
+      sql<RoomRow & { ownerSubject: string }>`
+      SELECT ${roomFields}, owner_subject AS ownerSubject FROM rooms WHERE id = ${id} AND archived_at IS NULL`.pipe(
+        Effect.map((rows) => rows.map(roomFromRow)),
+      ),
+    listRooms: (subject: string) =>
+      sql<RoomRow>`
+      SELECT ${roomFields} FROM rooms WHERE owner_subject = ${subject} AND archived_at IS NULL ORDER BY created_at`.pipe(
+        Effect.map((rows) => rows.map(roomFromRow)),
+      ),
     members: (roomId: string) => sql<RoomMember>`
       SELECT ${memberFields} FROM room_members WHERE room_id = ${roomId} AND revoked_at IS NULL ORDER BY joined_at`,
     memberSession: (roomId: string, hash: string) => sql<RoomMember>`
@@ -83,10 +95,10 @@ export const makeRoomsStore = Effect.gen(function* () {
         Effect.gen(function* () {
           const [created] = yield* sql<RoomMessage>`
           INSERT INTO room_messages (id, room_id, channel_id, seq, reply_to_message_id, author_kind,
-            author_id, author_name_snapshot, body_markdown, linked_thread_id, linked_run_id, client_request_id, created_at)
+            author_id, author_name_snapshot, body_markdown, linked_environment_id, linked_thread_id, linked_run_id, client_request_id, created_at)
           SELECT ${NodeCrypto.randomUUID()}, ${message.roomId}, ${message.channelId}, COALESCE(MAX(seq), 0) + 1,
             ${message.replyToMessageId}, ${message.authorKind}, ${message.authorId}, ${message.authorNameSnapshot},
-            ${message.bodyMarkdown}, ${message.linkedThreadId}, ${message.linkedRunId}, ${requestId}, ${now()}
+            ${message.bodyMarkdown}, ${message.linkedEnvironmentId}, ${message.linkedThreadId}, ${message.linkedRunId}, ${requestId}, ${now()}
           FROM room_messages WHERE room_id = ${message.roomId}
           ON CONFLICT(room_id, author_kind, author_id, client_request_id) DO NOTHING
           RETURNING ${messageFields}`;

@@ -1,6 +1,19 @@
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Room, RoomAgent, RoomChannel, RoomMessage, RoomStreamEvent } from "@t3tools/contracts";
+import {
+  Room,
+  RoomAgent,
+  RoomChannel,
+  RoomFileGit,
+  RoomFileRead,
+  RoomFileRoot,
+  RoomMessage,
+  RoomStreamEvent,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -18,6 +31,10 @@ import { DispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.ts";
+import { PeerLinks } from "../peer/PeerLinks.ts";
+import { PeerMcpClient } from "../peer/PeerMcpClient.ts";
+import { ProjectService } from "../project/ProjectService.ts";
+import { GitVcsDriver, type ExecuteGitInput } from "../vcs/GitVcsDriver.ts";
 import * as RoomsHttp from "./http.ts";
 
 const inviteResult = Schema.decodeUnknownSync(
@@ -40,6 +57,9 @@ const decodeRoomDetails = Schema.decodeUnknownSync(
 const decodeRoom = Schema.decodeUnknownSync(Room);
 const decodeChannel = Schema.decodeUnknownSync(RoomChannel);
 const decodeAgent = Schema.decodeUnknownSync(RoomAgent);
+const decodeFileRoots = Schema.decodeUnknownSync(Schema.Array(RoomFileRoot));
+const decodeFileRead = Schema.decodeUnknownSync(RoomFileRead);
+const decodeFileGit = Schema.decodeUnknownSync(RoomFileGit);
 const decodeMessage = Schema.decodeUnknownSync(RoomMessage);
 const decodeEvent = Schema.decodeUnknownSync(RoomStreamEvent);
 const devToken = "rooms-integration-dev-token";
@@ -84,6 +104,95 @@ const ownerGate = (path: "/ws" | "/mcp") =>
   );
 
 it("connects two invited people, streams chat and agent output, and isolates room cookies", async () => {
+  const fixture = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rooms-files-"));
+  const workspaceRoot = NodePath.join(fixture, "shared");
+  NodeFS.mkdirSync(workspaceRoot);
+  const git = (...args: string[]) =>
+    NodeChildProcess.execFileSync("git", args, { cwd: fixture, encoding: "utf8" });
+  git("init", "-q");
+  NodeFS.writeFileSync(NodePath.join(fixture, "private.txt"), "private");
+  NodeFS.writeFileSync(NodePath.join(workspaceRoot, "visible.txt"), "before\n");
+  git("add", ".");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-qm",
+    "fixture",
+  );
+  NodeFS.writeFileSync(NodePath.join(workspaceRoot, "visible.txt"), "staged\n");
+  git("add", "shared/visible.txt");
+  NodeFS.writeFileSync(NodePath.join(workspaceRoot, "visible.txt"), "after\n");
+  NodeFS.writeFileSync(NodePath.join(fixture, "private.txt"), "changed private");
+  NodeFS.writeFileSync(NodePath.join(workspaceRoot, "large.txt"), "a".repeat(256 * 1024 + 8));
+  NodeFS.symlinkSync(
+    NodePath.join(fixture, "private.txt"),
+    NodePath.join(workspaceRoot, "link.txt"),
+  );
+  const project = Layer.succeed(ProjectService, {
+    snapshot: Effect.succeed({
+      projects: [{ id: "project", title: "Fixture", workspaceRoot, deletedAt: null }],
+    }),
+  } as unknown as ProjectService["Service"]);
+  const gitDriver = Layer.succeed(GitVcsDriver, {
+    execute: ({ args }: ExecuteGitInput) =>
+      Effect.sync(() => ({
+        exitCode: 0,
+        stdout: git(...args),
+        stderr: "",
+        stdoutTruncated: false,
+        stderrTruncated: false,
+      })),
+  } as unknown as GitVcsDriver["Service"]);
+  let reachable = true;
+  let launches = 0;
+  const peers = Layer.succeed(PeerLinks, {
+    enabled: Effect.succeed(true),
+    list: Effect.succeed([
+      { environmentId: "peer", label: "Build machine", status: "reachable" },
+      { environmentId: "offline", label: "Offline machine", status: "reachable" },
+    ]),
+  } as unknown as PeerLinks["Service"]);
+  const peerClient = Layer.succeed(PeerMcpClient, {
+    call: ({
+      tool,
+      environmentId,
+      arguments: args,
+      success,
+    }: Parameters<PeerMcpClient["Service"]["call"]>[0]) =>
+      Effect.suspend((): Effect.Effect<unknown, Error> => {
+        expect(success).toBeDefined();
+        if (!reachable || environmentId === "offline") return Effect.fail(new Error("offline"));
+        switch (tool) {
+          case "orchestrator_capabilities":
+            return Effect.succeed({
+              providers: [
+                { providerInstanceId: "mock", displayName: "Mock", models: [{ id: "mock" }] },
+              ],
+            });
+          case "t3_project_list":
+            return Effect.succeed({ projects: [{ id: "remote", title: "Remote project" }] });
+          case "t3_thread_launch":
+            launches++;
+            expect(args.message).toBeUndefined();
+            return Effect.succeed({ threadId: "peer-thread" });
+          case "t3_thread_send":
+            expect(args.mode).toBe("queue");
+            expect(args.threadId).toBe("peer-thread");
+            return Effect.succeed({ runId: "peer-run" });
+          case "t3_thread_wait":
+            return Effect.succeed({ timedOut: false, status: "completed" });
+          case "t3_thread_read":
+            return Effect.succeed({
+              items: [{ runId: "peer-run", type: "assistant_message", text: "Peer reply" }],
+            });
+          default:
+            return Effect.fail(new Error("unexpected MCP tool"));
+        }
+      }),
+  } as unknown as PeerMcpClient["Service"]);
   const commands: Array<{
     command: Parameters<Orchestrator.OrchestratorV2Shape["dispatch"]>[0];
     limit: unknown;
@@ -135,7 +244,9 @@ it("connects two invited people, streams chat and agent output, and isolates roo
         HttpRouter.provideRequest(environments),
       ),
     ).pipe(
-      Layer.provide(Layer.mergeAll(orchestrator, registry, environments)),
+      Layer.provide(
+        Layer.mergeAll(orchestrator, registry, environments, project, gitDriver, peers, peerClient),
+      ),
       Layer.provide(Layer.mergeAll(SqlitePersistence.layerMemory, ServerSecretStore.layer)),
       Layer.provide(config),
       Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -203,6 +314,36 @@ it("connects two invited people, streams chat and agent output, and isolates roo
     expect((await call("/ws", "GET", alice)).status).toBe(401);
     expect((await call("/mcp", "GET", alice)).status).toBe(401);
     expect((await call("/api/rooms", "GET", alice)).status).toBe(403);
+    expect((await call(`${path}/files/roots`, "GET", alice)).status).toBe(403);
+    expect((await call(path, "PATCH", alice, { allowMemberFiles: true })).status).toBe(403);
+    expect((await call(path, "PATCH", owner, { allowMemberFiles: true })).status).toBe(204);
+    const [root] = decodeFileRoots(await (await call(`${path}/files/roots`, "GET", alice)).json());
+    const key = root!.key;
+    const readFile = (file: string) =>
+      call(`${path}/files/read?${new URLSearchParams({ root: key, path: file })}`, "GET", alice);
+    for (const invalid of ["../private.txt", "/private.txt", ".git/config", "link.txt"]) {
+      expect((await readFile(invalid)).status).toBe(400);
+    }
+    const large = decodeFileRead(await (await readFile("large.txt")).json());
+    expect(large.truncated).toBe(true);
+    expect(large.text).toHaveLength(256 * 1024);
+    const changes = decodeFileGit(
+      await (await call(`${path}/files/git?root=${key}`, "GET", alice)).json(),
+    );
+    expect(changes.entries.map((entry: { path: string }) => entry.path)).toEqual([
+      "visible.txt",
+      "large.txt",
+    ]);
+    const patch = decodeFileGit(
+      await (await call(`${path}/files/git?root=${key}&path=visible.txt`, "GET", alice)).json(),
+    );
+    expect(patch.staged).toContain("+staged");
+    expect(patch.unstaged).toContain("+after");
+    expect((await call(`${path}/peer-providers`, "GET", alice)).status).toBe(403);
+    expect(await (await call(`${path}/peer-providers`, "GET", owner)).json()).toEqual([
+      expect.objectContaining({ environmentId: "peer", status: "reachable" }),
+      expect.objectContaining({ environmentId: "offline", status: "unreachable" }),
+    ]);
     const spare = await createInvite({ role: "viewer" });
     expect((await call(`${path}/invites/${spare.id}`, "DELETE", owner)).status).toBe(204);
     expect(
@@ -277,6 +418,7 @@ it("connects two invited people, streams chat and agent output, and isolates roo
           if (frame.startsWith("data: ")) events.push(decodeEvent(JSON.parse(frame.slice(6))));
         }
       }
+      return events.find(predicate);
     };
 
     const mentioned = await post(alice, "@bot reply", "two");
@@ -311,11 +453,58 @@ it("connects two invited people, streams chat and agent output, and isolates roo
     expect(decodeRoomDetails(await (await call(path, "GET", owner)).json()).agents).toContainEqual(
       expect.objectContaining({ id: decodeAgent(agentPayload).id, disabledAt: expect.any(String) }),
     );
+    const peerInput = {
+      sourceKind: "peer_provider",
+      handle: "remote",
+      displayName: "Remote",
+      model: "mock",
+      environmentId: "peer",
+      remoteProjectId: "remote",
+      providerInstanceId: "mock",
+    };
+    expect(
+      (
+        await call(`${path}/agents`, "POST", owner, {
+          ...peerInput,
+          runtimeModeCeiling: "read_only",
+        })
+      ).status,
+    ).toBe(400);
+    const peerResponse = await call(`${path}/agents`, "POST", owner, peerInput);
+    expect(peerResponse.status).toBe(201);
+    expect(decodeAgent(await peerResponse.json())).toMatchObject({
+      environmentId: "peer",
+      remoteProjectId: "remote",
+      allowMemberInvoke: false,
+      runtimeModeCeiling: "approval_required",
+    });
+    for (const requestId of ["peer-first", "peer-second", "peer-unavailable"]) {
+      reachable = requestId !== "peer-unavailable";
+      const sent = await post(owner, "@remote reply", requestId);
+      const final = await readUntil(
+        (event) =>
+          event.type === "message" &&
+          event.message.authorKind === "agent" &&
+          event.message.replyToMessageId === sent.id,
+      );
+      expect(final).toMatchObject({
+        message: reachable
+          ? {
+              bodyMarkdown: "Peer reply",
+              linkedEnvironmentId: "peer",
+              linkedThreadId: "peer-thread",
+              linkedRunId: "peer-run",
+            }
+          : { bodyMarkdown: "The linked machine is unavailable or refused this turn." },
+      });
+    }
+    expect(launches).toBe(1);
     expect((await call(`${path}/members/${memberId}`, "DELETE", owner)).status).toBe(204);
     expect((await call(path, "GET", alice)).status).toBe(403);
   } finally {
     await reader?.cancel();
     vi.unstubAllGlobals();
     await app.dispose();
+    NodeFS.rmSync(fixture, { recursive: true, force: true });
   }
 });

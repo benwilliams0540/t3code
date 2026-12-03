@@ -20,6 +20,8 @@ import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.ts";
 import { makeRoomsAgentDispatcher } from "./RoomsAgentDispatcher.ts";
 import { hashToken, makeRoomPrincipalResolver } from "./RoomsAuth.ts";
+import { makeRoomsPeerAgents } from "./RoomsPeerAgents.ts";
+import { makeRoomsFiles } from "./RoomsFiles.ts";
 import { makeRoomsStore, now } from "./RoomsStore.ts";
 
 export class RoomError extends Error {
@@ -39,7 +41,9 @@ const make = Effect.gen(function* () {
   const scope = yield* Scope.Scope;
   const events = yield* PubSub.sliding<RoomStreamEvent>(256);
   const publish = (event: RoomStreamEvent) => PubSub.publish(events, event).pipe(Effect.asVoid);
-  const dispatch = yield* makeRoomsAgentDispatcher(store, publish);
+  const peers = yield* makeRoomsPeerAgents;
+  const files = yield* makeRoomsFiles;
+  const dispatch = yield* makeRoomsAgentDispatcher(store, publish, peers);
   const { sql } = store;
 
   const providers = Effect.gen(function* () {
@@ -145,7 +149,7 @@ const make = Effect.gen(function* () {
     const id = NodeCrypto.randomUUID();
     const ceiling =
       input.runtimeModeCeiling ??
-      (input.sourceKind === "local_provider" ? "approval_required" : "read_only");
+      (input.sourceKind === "byok_openai" ? "read_only" : "approval_required");
     let baseURL: string | null = null;
     let reference: string | null = null;
     if (input.sourceKind === "local_provider") {
@@ -157,6 +161,24 @@ const make = Effect.gen(function* () {
         return yield* newRoomError(
           400,
           "Local agents require a project, a signed-in provider, and a supported runtime ceiling.",
+        );
+      }
+    } else if (input.sourceKind === "peer_provider") {
+      const peer = (yield* peers.discover).find(
+        (entry) => entry.environmentId === input.environmentId,
+      );
+      if (
+        ceiling === "read_only" ||
+        !peer?.projects.some((project) => project.id === input.remoteProjectId) ||
+        !peer.providers.some(
+          (provider) =>
+            provider.id === input.providerInstanceId &&
+            provider.models.some((model) => model.id === input.model),
+        )
+      ) {
+        return yield* newRoomError(
+          400,
+          "Choose an available linked machine, project, provider, model, and runtime ceiling.",
         );
       }
     } else {
@@ -189,9 +211,11 @@ const make = Effect.gen(function* () {
     const save = Effect.gen(function* () {
       const [created] =
         yield* sql`INSERT INTO room_agents (id, room_id, handle, display_name, source_kind,
-        provider_instance_id, model, system_prompt, secret_reference, base_url, runtime_mode_ceiling, allow_member_invoke, added_by)
+        provider_instance_id, environment_id, remote_project_id, model, system_prompt, secret_reference, base_url, runtime_mode_ceiling, allow_member_invoke, added_by)
         VALUES (${id}, ${member.roomId}, ${input.handle}, ${input.displayName}, ${input.sourceKind},
-          ${input.sourceKind === "local_provider" ? input.providerInstanceId : null}, ${input.model},
+          ${input.sourceKind === "byok_openai" ? null : input.providerInstanceId},
+          ${input.sourceKind === "peer_provider" ? input.environmentId : null},
+          ${input.sourceKind === "peer_provider" ? input.remoteProjectId : null}, ${input.model},
           ${input.systemPrompt ?? null}, ${reference}, ${baseURL}, ${ceiling},
           ${(input.allowMemberInvoke ?? input.sourceKind === "byok_openai") ? 1 : 0}, ${member.id})
         ON CONFLICT(room_id, handle) DO NOTHING RETURNING id`;
@@ -226,6 +250,7 @@ const make = Effect.gen(function* () {
         authorNameSnapshot: member.displayName,
         bodyMarkdown: input.bodyMarkdown,
         replyToMessageId: input.replyToMessageId ?? null,
+        linkedEnvironmentId: null,
         linkedThreadId: null,
         linkedRunId: null,
       },
@@ -291,6 +316,8 @@ const make = Effect.gen(function* () {
     store,
     auth,
     providers,
+    peerProviders: peers.discover,
+    files,
     changed: (roomId: string) => publish({ type: "room.changed", roomId }),
     createRoom,
     createChannel,
