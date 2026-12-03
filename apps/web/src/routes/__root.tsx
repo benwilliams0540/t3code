@@ -70,7 +70,7 @@ export const Route = createRootRoute({
   beforeLoad: async ({ location }) => {
     // Guest links open on the owner's tunnel host in a browser with no T3 session, and must
     // not trigger pairing or an environment connection.
-    if (location.pathname === GUEST_PAGE_PATH) {
+    if (location.pathname === GUEST_PAGE_PATH || location.pathname.startsWith("/room/")) {
       return {
         authGateState: {
           status: "guest",
@@ -169,7 +169,7 @@ function RootRouteBranch() {
     authGateState.status === "hosted-static",
   );
 
-  if (pathname === GUEST_PAGE_PATH) return <Outlet />;
+  if (pathname === GUEST_PAGE_PATH || pathname.startsWith("/room/")) return <Outlet />;
 
   if (
     pathname === "/pair" ||

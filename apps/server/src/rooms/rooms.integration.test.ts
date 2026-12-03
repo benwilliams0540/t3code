@@ -30,6 +30,13 @@ const inviteResult = Schema.decodeUnknownSync(
 const redeemResult = Schema.decodeUnknownSync(Schema.Struct({ memberId: Schema.String }));
 const cursorResult = Schema.decodeUnknownSync(Schema.Struct({ lastReadSeq: Schema.Number }));
 
+const decodeRoomDetails = Schema.decodeUnknownSync(
+  Schema.Struct({
+    channels: Schema.Array(RoomChannel),
+    agents: Schema.Array(RoomAgent),
+    unread: Schema.Array(Schema.String),
+  }),
+);
 const decodeRoom = Schema.decodeUnknownSync(Room);
 const decodeChannel = Schema.decodeUnknownSync(RoomChannel);
 const decodeAgent = Schema.decodeUnknownSync(RoomAgent);
@@ -171,16 +178,19 @@ it("connects two invited people, streams chat and agent output, and isolates roo
     expect(roomResponse.status).toBe(201);
     const room = decodeRoom(await roomResponse.json());
     const path = `/api/rooms/${room.id}`;
+    expect(decodeRoomDetails(await (await call(path, "GET", owner)).json()).channels).toEqual([
+      expect.objectContaining({ slug: "general" }),
+    ]);
     const channel = decodeChannel(
       await (
-        await call(`${path}/channels`, "POST", owner, { slug: "general", name: "General" })
+        await call(`${path}/channels`, "POST", owner, { slug: "build", name: "Build" })
       ).json(),
     );
     const chat = `${path}/channels/${channel.id}`;
     const createInvite = async (body: unknown) =>
       inviteResult(await (await call(`${path}/invites`, "POST", owner, body)).json());
     const invite = await createInvite({ role: "member", maxUses: 2 });
-    expect(invite.path).toBe(`/room/${invite.token}`);
+    expect(invite.path).toBe(`/room/${room.id}#invite=${invite.token}`);
     const redeem = (displayName: string) =>
       call("/api/rooms/redeem", "POST", undefined, { token: invite.token, displayName });
     const first = await redeem("Alice");
@@ -243,6 +253,10 @@ it("connects two invited people, streams chat and agent output, and isolates roo
         .lastReadSeq,
     ).toBe(2);
     expect(cursorResult(await (await call(`${chat}/read`, "GET", bob)).json()).lastReadSeq).toBe(2);
+    expect(decodeRoomDetails(await (await call(path, "GET", bob)).json()).unread).toEqual([]);
+    expect(decodeRoomDetails(await (await call(path, "GET", alice)).json()).unread).toEqual([
+      channel.id,
+    ]);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(commands).toEqual([]);
 
@@ -289,6 +303,14 @@ it("connects two invited people, streams chat and agent output, and isolates roo
       commands.map(() => ({ runtimeMode: "approval-required", interactionMode: "default" })),
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    const agentPath = `${path}/agents/${decodeAgent(agentPayload).id}`;
+    expect((await call(agentPath, "PATCH", bob, { enabled: false })).status).toBe(403);
+    expect((await call(agentPath, "PATCH", owner, { enabled: false })).status).toBe(204);
+    await readUntil((event) => event.type === "room.changed");
+    expect(decodeRoomDetails(await (await call(path, "GET", bob)).json()).agents).toHaveLength(1);
+    expect(decodeRoomDetails(await (await call(path, "GET", owner)).json()).agents).toContainEqual(
+      expect.objectContaining({ id: decodeAgent(agentPayload).id, disabledAt: expect.any(String) }),
+    );
     expect((await call(`${path}/members/${memberId}`, "DELETE", owner)).status).toBe(204);
     expect((await call(path, "GET", alice)).status).toBe(403);
   } finally {

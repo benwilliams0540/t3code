@@ -51,7 +51,7 @@ const make = Effect.gen(function* () {
             ? {
                 id: instance.instanceId,
                 driverKind: instance.driverKind,
-                displayName: instance.displayName,
+                displayName: instance.displayName ?? snapshot.displayName ?? instance.driverKind,
                 models: snapshot.models,
               }
             : undefined,
@@ -72,6 +72,8 @@ const make = Effect.gen(function* () {
         if (!created) return yield* newRoomError(409, "Room slug already exists.");
         yield* sql`INSERT INTO room_members (id, room_id, display_name, role, joined_at)
         VALUES (${NodeCrypto.randomUUID()}, ${id}, 'Host', 'owner', ${now()})`;
+        yield* sql`INSERT INTO room_channels (id, room_id, slug, name, topic, position, created_at)
+        VALUES (${NodeCrypto.randomUUID()}, ${id}, 'general', 'general', '', 0, ${now()})`;
         const [room] = yield* store.room(id);
         return room!;
       }),
@@ -253,8 +255,10 @@ const make = Effect.gen(function* () {
         const live = Stream.fromPubSub(events).pipe(
           Stream.filter((event) =>
             event.type === "message"
-              ? event.message.roomId === member.roomId && event.message.channelId === channelId
-              : event.channelId === channelId,
+              ? event.message.roomId === member.roomId
+              : event.type === "room.changed"
+                ? event.roomId === member.roomId
+                : event.channelId === channelId,
           ),
         );
         return Stream.merge(live, Stream.tick("2 seconds").pipe(Stream.map(() => null))).pipe(
@@ -269,7 +273,10 @@ const make = Effect.gen(function* () {
                 type: "message",
                 message,
               }));
-              if (event?.type === "agent.delta") batch.push(event);
+              if (event && event.type !== "message") batch.push(event);
+              if (event?.type === "message" && event.message.channelId !== channelId) {
+                batch.push({ type: "room.changed", roomId: member.roomId });
+              }
               return batch;
             }),
           ),
@@ -284,6 +291,7 @@ const make = Effect.gen(function* () {
     store,
     auth,
     providers,
+    changed: (roomId: string) => publish({ type: "room.changed", roomId }),
     createRoom,
     createChannel,
     createInvite,

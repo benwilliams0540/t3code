@@ -100,6 +100,7 @@ export const RoomAgent = S.Struct({
   providerInstanceId: S.NullOr(text),
   runtimeModeCeiling: RoomRuntimeMode,
   allowMemberInvoke: S.Boolean,
+  disabledAt: S.optional(S.NullOr(text)),
 });
 export const RoomMessageCreate = S.Struct({
   bodyMarkdown: S.String.check(S.isMinLength(1), S.isMaxLength(16000), S.isPattern(/\S/)),
@@ -129,6 +130,7 @@ export const RoomReadCursor = S.Struct({
   updatedAt: text,
 });
 export const RoomStreamEvent = S.Union([
+  S.Struct({ type: S.Literal("room.changed"), roomId: text }),
   S.Struct({ type: S.Literal("message"), message: RoomMessage }),
   S.Struct({
     type: S.Literal("agent.delta"),

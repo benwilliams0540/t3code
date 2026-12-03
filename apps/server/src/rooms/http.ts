@@ -14,6 +14,8 @@ import {
 } from "@t3tools/contracts";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { CloudManagedEndpointRuntime } from "../cloud/ManagedEndpointRuntime.ts";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -126,6 +128,7 @@ const routes = Layer.mergeAll(
         return yield* Effect.fail(new RoomError(403, "Room access denied."));
       }
       const { roomId, memberId, token } = yield* service.redeem(yield* read(RoomRedeem));
+      yield* service.changed(roomId);
       const response = yield* json({ roomId, memberId });
       return yield* HttpServerResponse.setCookie(response, roomSessionCookieName(roomId), token, {
         httpOnly: true,
@@ -144,7 +147,14 @@ const routes = Layer.mergeAll(
         room,
         member,
         channels: yield* service.store.channels(room.id),
-        agents: yield* service.store.agents(room.id),
+        agents: yield* service.store.agents(room.id, member.role === "owner"),
+        unread: (yield* service.store.sql<{ channelId: string }>`
+          SELECT channel_id AS channelId FROM room_messages
+          LEFT JOIN room_read_cursors USING (room_id, channel_id)
+          WHERE room_messages.room_id = ${room.id}
+          GROUP BY channel_id
+          HAVING MAX(seq) > COALESCE(MAX(CASE WHEN member_id = ${member.id} THEN last_read_seq END), 0)
+        `).map((row) => row.channelId),
       });
     }),
   ),
@@ -172,7 +182,13 @@ const routes = Layer.mergeAll(
         return yield* Effect.fail(new RoomError(403, "Only the host can invite admins."));
       }
       const { token, id } = yield* service.createInvite(member, input);
-      return yield* json({ id, token, path: `/room/${token}` }, 201);
+      const runtime = yield* Effect.serviceOption(CloudManagedEndpointRuntime);
+      const connector = Option.isSome(runtime) ? yield* runtime.value.inspectConnector : null;
+      const path = `/room/${encodeURIComponent(member.roomId)}#invite=${encodeURIComponent(token)}`;
+      return yield* json(
+        { id, token, path, origin: connector?.hostname ? `https://${connector.hostname}` : null },
+        201,
+      );
     }),
   ),
   route(
@@ -183,6 +199,7 @@ const routes = Layer.mergeAll(
       const { sql } = service.store;
       yield* sql`UPDATE room_invites SET revoked_at = ${now()} WHERE room_id = ${room.id}
       AND id = ${params.id ?? ""} AND revoked_at IS NULL AND (${member.role} = 'owner' OR role != 'admin')`;
+      yield* service.changed(room.id);
       return empty();
     }),
   ),
@@ -197,6 +214,7 @@ const routes = Layer.mergeAll(
         yield* sql`UPDATE room_members SET role = ${role} WHERE room_id = ${room.id} AND id = ${params.id ?? ""}
       AND revoked_at IS NULL AND role != 'owner' AND (${member.role} = 'owner' OR (role != 'admin' AND ${role} != 'admin')) RETURNING id`;
       if (!updated) return yield* Effect.fail(new RoomError(403, "Member cannot be managed."));
+      yield* service.changed(room.id);
       return empty();
     }),
   ),
@@ -208,6 +226,7 @@ const routes = Layer.mergeAll(
       const { sql } = service.store;
       yield* sql`UPDATE room_members SET revoked_at = ${now()}, session_token_hash = NULL WHERE room_id = ${room.id}
       AND id = ${params.id ?? ""} AND revoked_at IS NULL AND role != 'owner' AND (${member.role} = 'owner' OR role != 'admin')`;
+      yield* service.changed(room.id);
       return empty();
     }),
   ),
@@ -224,10 +243,21 @@ const routes = Layer.mergeAll(
     "/:roomId/agents",
     Effect.gen(function* () {
       const { service, member, room } = yield* access(["owner"]);
-      return yield* json(
-        yield* service.addAgent(member, room.projectId, yield* read(RoomAgentCreate)),
-        201,
-      );
+      const agent = yield* service.addAgent(member, room.projectId, yield* read(RoomAgentCreate));
+      yield* service.changed(room.id);
+      return yield* json(agent, 201);
+    }),
+  ),
+  route(
+    "PATCH",
+    "/:roomId/agents/:id",
+    Effect.gen(function* () {
+      const { service, room, params } = yield* access(["owner"]);
+      const { enabled } = yield* read(Schema.Struct({ enabled: Schema.Boolean }));
+      yield* service.store.sql`UPDATE room_agents SET disabled_at = ${enabled ? null : now()}
+        WHERE room_id = ${room.id} AND id = ${params.id ?? ""}`;
+      yield* service.changed(room.id);
+      return empty();
     }),
   ),
   route(
@@ -235,10 +265,9 @@ const routes = Layer.mergeAll(
     "/:roomId/channels",
     Effect.gen(function* () {
       const { service, room } = yield* access(managers);
-      return yield* json(
-        yield* service.createChannel(room.id, yield* read(RoomChannelCreate)),
-        201,
-      );
+      const channel = yield* service.createChannel(room.id, yield* read(RoomChannelCreate));
+      yield* service.changed(room.id);
+      return yield* json(channel, 201);
     }),
   ),
   route(

@@ -1,0 +1,508 @@
+.rooms {
+  color: var(--foreground);
+  background: var(--background);
+  font-size: 14px;
+  --rooms-accent: light-dark(#6843c9, #b6a1ff);
+  --rooms-tint: color-mix(in srgb, var(--rooms-accent) 11%, var(--background));
+}
+.rooms * {
+  min-width: 0;
+}
+.rooms button,
+.rooms select,
+.rooms input,
+.rooms textarea {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.rooms button {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 11px;
+  background: var(--secondary);
+  cursor: pointer;
+}
+.rooms button:hover {
+  background: var(--accent);
+}
+.rooms button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.rooms button.rooms-primary {
+  background: var(--rooms-accent);
+  color: light-dark(white, #1a1030);
+  border-color: transparent;
+  font-weight: 650;
+}
+.rooms button.rooms-primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.rooms input:not([type="checkbox"]),
+.rooms select,
+.rooms textarea {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  background: var(--background);
+  color: var(--foreground);
+}
+.rooms input:focus-visible,
+.rooms textarea:focus-visible,
+.rooms select:focus-visible,
+.rooms button:focus-visible {
+  outline: 2px solid var(--rooms-accent);
+  outline-offset: 1px;
+}
+.rooms label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.rooms small,
+.rooms p {
+  color: var(--muted-foreground);
+}
+.rooms h1 {
+  font-weight: 700;
+  font-size: 17px;
+}
+.rooms h2 {
+  font-weight: 700;
+  font-size: 22px;
+}
+.rooms h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 650;
+}
+.rooms-directory {
+  flex: 1;
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 18px;
+  padding: 40px;
+  overflow: auto;
+}
+.rooms-directory h1,
+.rooms-claim h1 {
+  font-size: 28px;
+}
+.rooms-directory form,
+.rooms-claim form {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 380px);
+}
+.rooms-standalone {
+  width: 100%;
+  height: 100dvh;
+  display: flex;
+}
+.rooms-claim {
+  height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 22px;
+}
+.rooms-claim form {
+  padding: 26px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.rooms-workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+.rooms-rail {
+  display: flex;
+  flex-direction: column;
+  width: clamp(152px, 19vw, 226px);
+  flex: none;
+  padding: 14px 11px;
+  gap: 6px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
+  overflow: auto;
+}
+.rooms-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 7px 12px;
+  font-weight: 720;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.rooms-brand svg {
+  flex: none;
+  color: var(--rooms-accent);
+}
+.rooms-rail .rooms-quiet,
+.rooms-rail .rooms-channel {
+  justify-content: flex-start;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.rooms-rail .rooms-channel:hover,
+.rooms-rail .rooms-quiet:hover {
+  background: var(--accent);
+}
+.rooms-rail .rooms-channel[aria-current] {
+  background: var(--rooms-tint);
+  color: var(--foreground);
+  font-weight: 650;
+}
+.rooms-channel svg {
+  flex: none;
+}
+.rooms-rail-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 15px 7px 0;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+.rooms-rail-label button {
+  padding: 3px;
+  background: transparent;
+  border-color: transparent;
+}
+.rooms-channel-form {
+  display: grid;
+  gap: 5px;
+}
+.rooms-unread {
+  margin-left: auto;
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  background: var(--rooms-accent);
+  flex: none;
+}
+.rooms-identity {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 13px 5px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.rooms-identity small {
+  display: block;
+  text-transform: capitalize;
+}
+.rooms-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.rooms-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 62px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.rooms-header h1,
+.rooms-header p {
+  overflow-wrap: anywhere;
+}
+.rooms-header > svg {
+  flex: none;
+  color: var(--muted-foreground);
+}
+.rooms-header button {
+  flex: none;
+}
+.rooms-member-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.rooms-timeline {
+  flex: 1;
+  overflow: auto;
+}
+.rooms-messages,
+.rooms-footer {
+  width: min(100%, 1060px);
+  margin-inline: auto;
+  padding-inline: clamp(12px, 3vw, 38px);
+}
+.rooms-messages {
+  padding-block: 24px 16px;
+}
+.rooms-channel-start {
+  padding: 4px 0 17px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.rooms-channel-start > span {
+  display: inline-flex;
+  padding: 10px;
+  border-radius: 12px;
+  color: var(--rooms-accent);
+  background: var(--rooms-tint);
+  margin-bottom: 9px;
+}
+.rooms-channel-start h2 {
+  overflow-wrap: anywhere;
+}
+.rooms-message {
+  display: flex;
+  gap: 11px;
+  padding: 10px 6px;
+}
+.rooms-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--secondary);
+  font-weight: 720;
+}
+.rooms-agent-avatar {
+  color: var(--rooms-accent);
+  background: var(--rooms-tint);
+}
+.rooms-message-content {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.rooms-message-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.rooms-message-meta time {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+.rooms-body {
+  white-space: pre-wrap;
+  line-height: 1.55;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+.rooms-agent-card {
+  border: 1px solid color-mix(in srgb, var(--rooms-accent) 25%, var(--border));
+  background: color-mix(in srgb, var(--rooms-tint) 55%, var(--background));
+  border-radius: 11px;
+  padding: 12px;
+  margin-block: 5px;
+}
+.rooms-agent-card a {
+  display: inline-block;
+  color: var(--rooms-accent);
+  font-weight: 650;
+  margin-top: 8px;
+}
+.rooms-badge {
+  color: var(--rooms-accent);
+  background: var(--rooms-tint);
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+}
+.rooms-footer {
+  padding-block: 7px 20px;
+}
+.rooms-composer {
+  position: relative;
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--secondary);
+  padding: 7px;
+}
+.rooms-composer textarea {
+  resize: vertical;
+  max-height: 160px;
+  background: transparent;
+  border-color: transparent;
+  overflow-wrap: anywhere;
+}
+.rooms-composer > button {
+  flex: none;
+}
+.rooms-mentions {
+  position: absolute;
+  z-index: 2;
+  bottom: calc(100% + 8px);
+  left: 0;
+  width: min(100%, 360px);
+  max-height: 280px;
+  overflow: auto;
+  display: grid;
+  gap: 3px;
+  background: var(--popover);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 6px;
+  box-shadow: 0 8px 22px #0004;
+}
+.rooms-mentions button {
+  justify-content: flex-start;
+  border-color: transparent;
+  background: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.rooms-mentions button[aria-selected="true"] {
+  background: var(--accent);
+}
+.rooms-mentions small {
+  display: block;
+}
+.rooms-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(760px, calc(100% - 24px));
+  max-height: calc(100dvh - 28px);
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 0;
+  box-shadow: 0 20px 65px #0007;
+}
+.rooms-dialog::backdrop {
+  background: #0009;
+}
+.rooms-dialog-content {
+  display: grid;
+  gap: 14px;
+  padding: 22px;
+}
+.rooms-dialog header {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.rooms-tabs {
+  display: flex;
+  gap: 7px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 9px;
+}
+.rooms-tabs button {
+  background: transparent;
+  border-color: transparent;
+}
+.rooms-tabs button[aria-pressed="true"] {
+  background: var(--rooms-tint);
+  color: var(--rooms-accent);
+}
+.rooms-fields,
+.rooms-copy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.rooms-fields > label,
+.rooms-copy input {
+  flex: 1 1 110px;
+}
+.rooms-invite-form,
+.rooms-agent-forms form {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 13px;
+}
+.rooms-invite-form > button,
+.rooms-agent-forms button {
+  justify-self: start;
+}
+.rooms-agent-forms {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 255px), 1fr));
+  gap: 10px;
+}
+.rooms-agent-forms .rooms-checkbox {
+  display: flex;
+  align-items: center;
+}
+.rooms-list {
+  display: grid;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.rooms-list > div,
+.rooms-list > p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+.rooms-list > div + div {
+  border-top: 1px solid var(--border);
+}
+.rooms-list button {
+  margin-left: auto;
+}
+.rooms .rooms-error {
+  color: var(--destructive);
+  padding: 4px 8px;
+}
+@media (max-width: 560px) {
+  .rooms-workspace {
+    flex-direction: column;
+  }
+  .rooms-rail {
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .rooms-rail > * {
+    flex-shrink: 0;
+  }
+  .rooms-rail-label {
+    margin: 0;
+  }
+  .rooms-identity {
+    display: none;
+  }
+  .rooms-main {
+    min-height: 0;
+  }
+  .rooms-header {
+    padding-inline: 10px;
+  }
+}

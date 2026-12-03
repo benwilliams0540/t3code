@@ -28,8 +28,9 @@ const modes = {
 
 const mentionedHandles = (body: string) =>
   new Set(
-    Array.from(body.matchAll(/(?<![\w@.-])@([a-z0-9][a-z0-9-]*)/gi), (match) =>
-      match[1]!.toLowerCase(),
+    Array.from(
+      body.replace(/@\[[^\]]*\]/g, "").matchAll(/(?<![\w@.-])@([a-z0-9][a-z0-9-]*)/gi),
+      (match) => match[1]!.toLowerCase(),
     ),
   );
 
@@ -48,8 +49,7 @@ export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(fu
     const mentions = mentionedHandles(message.bodyMarkdown);
     const agents = yield* store.dispatchAgents(message.roomId);
     const targets = agents.filter((agent) => mentions.has(agent.handle));
-    const fallback = agents.find((agent) => agent.id === channel.defaultAgentId);
-    if (targets.length === 0 && fallback) targets.push(fallback);
+
     yield* Effect.forEach(
       targets.filter((agent) => member.role === "owner" || agent.allowMemberInvoke),
       (agent) =>
@@ -85,6 +85,15 @@ export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(fu
 
           if (agent.sourceKind === "byok_openai" && agent.secretReference && agent.baseURL) {
             const history = yield* store.context(message.roomId, channel.id, message.seq);
+            const emitDelta = (delta: string) =>
+              publish({
+                type: "agent.delta",
+                channelId: channel.id,
+                agentId: agent.id,
+                replyToMessageId: message.id,
+                delta,
+              });
+            yield* emitDelta("");
             const reply = yield* runner
               .run({
                 secret: {
@@ -107,22 +116,15 @@ export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(fu
                 ],
               })
               .pipe(
-                Stream.tap((delta) =>
-                  publish({
-                    type: "agent.delta",
-                    channelId: channel.id,
-                    agentId: agent.id,
-                    replyToMessageId: message.id,
-                    delta,
-                  }),
-                ),
+                Stream.tap(emitDelta),
                 Stream.runFold(
                   () => "",
                   (body, delta) => body + delta,
                 ),
                 Effect.timeout("2 minutes"),
+                Effect.orElseSucceed(() => "The agent couldn’t complete this reply."),
               );
-            if (reply) yield* append(reply, message.id);
+            yield* append(reply || "The agent returned an empty reply.", message.id);
           } else if (
             agent.sourceKind === "local_provider" &&
             projectId &&
