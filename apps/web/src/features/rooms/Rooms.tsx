@@ -1,3 +1,4 @@
+import { useRoomQuery } from "./useRoomQuery";
 import { mentionKey } from "./mentionKey";
 import { T, useGT } from "gt-react";
 import styles from "./rooms.module.css";
@@ -130,6 +131,10 @@ export function GuestRoom({ roomId }: { roomId: string }) {
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const auth = useRoomQuery<{ providers: string[]; local: boolean }>(
+    guestClient,
+    invite ? "/auth/providers" : null,
+  );
   if (!invite)
     return (
       <div className={styles["rooms-standalone"]}>
@@ -167,13 +172,38 @@ export function GuestRoom({ roomId }: { roomId: string }) {
         <h1>
           <T>Join a room</T>
         </h1>
-        <label>
-          <T>Display name</T>
-          <input name="displayName" required maxLength={256} autoFocus />
-        </label>
-        <button className={styles["rooms-primary"]} disabled={busy}>
-          <T>Join room</T>
-        </button>
+        {auth.data?.providers.map((provider) => (
+          <button
+            key={provider}
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              void guestClient
+                .json<{ url: string }>("/auth/" + provider + "/start", "POST", { invite })
+                .then((result) => location.assign(result.url))
+                .catch((cause) => {
+                  setError(errorText(cause));
+                  setBusy(false);
+                });
+            }}
+          >
+            Continue with {provider === "github" ? "GitHub" : "Google"}
+          </button>
+        ))}
+        {auth.error && <p role="alert">{auth.error.message}</p>}
+        {auth.data?.local && (
+          <>
+            {" "}
+            <label>
+              <T>Display name</T>
+              <input name="displayName" required maxLength={256} autoFocus />
+            </label>
+            <button className={styles["rooms-primary"]} disabled={busy}>
+              <T>Join room</T>
+            </button>
+          </>
+        )}
         {error && <p role="alert">{error}</p>}
       </form>
     </main>
@@ -208,6 +238,11 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
       .then(refresh)
       .catch((cause) => setError(errorText(cause)));
   }, [refresh]);
+  const account = useRoomQuery<{ provider: string; displayName: string }[]>(
+    client,
+    client === guestClient && details?.member.userId ? "/auth/account" : null,
+  );
+  const memberships = useRoomQuery<Room[]>(client, account.data ? "/" : null);
   if (!details || !people)
     return (
       <main className={styles["rooms"] + " " + styles["rooms-directory"]}>
@@ -225,6 +260,23 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
           <MessagesSquare size={19} />
           <span>{room.name}</span>
         </div>
+        {memberships.data && (
+          <label>
+            <T>All rooms</T>
+            <select
+              value={id}
+              onChange={(event) =>
+                location.assign("/room/" + encodeURIComponent(event.target.value))
+              }
+            >
+              {memberships.data.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {back && (
           <button className={styles["rooms-quiet"]} onClick={back}>
             <ArrowLeft size={15} /> <T>All rooms</T>
@@ -290,13 +342,92 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
             )}
           </button>
         ))}
-        <div className={styles["rooms-identity"]}>
-          <span className={styles["rooms-avatar"]}>{member.displayName.slice(0, 1)}</span>
-          <div>
-            {member.displayName}
-            <small>{member.role}</small>
+        {account.data ? (
+          <details className={styles["rooms-account"]}>
+            <summary>
+              {member.displayName} · <T>Account</T>
+            </summary>
+            {account.data.map((identity) => (
+              <p key={identity.provider}>
+                {identity.provider === "github" ? "GitHub" : "Google"} · {identity.displayName}
+              </p>
+            ))}
+            {member.role !== "viewer" && (
+              <details>
+                <summary>
+                  <T>My personal AI key (BYOK)</T>
+                </summary>
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const form = event.currentTarget;
+                    const data = new FormData(form);
+                    void client
+                      .json(base + "/agents", "POST", {
+                        sourceKind: "byok_openai",
+                        handle: data.get("handle"),
+                        displayName: data.get("handle"),
+                        model: data.get("model"),
+                        apiKey: data.get("apiKey"),
+                      })
+                      .then(() => {
+                        form.reset();
+                        return refresh();
+                      })
+                      .catch((cause) => setError(errorText(cause)));
+                  }}
+                >
+                  <label>
+                    Handle
+                    <input required name="handle" pattern="[a-z0-9][a-z0-9-]{0,63}" />
+                  </label>
+                  <label>
+                    Model
+                    <input required name="model" />
+                  </label>
+                  <label>
+                    OpenAI API key
+                    <input required type="password" autoComplete="off" name="apiKey" />
+                  </label>
+                  <button>Add personal agent</button>
+                </form>
+                {agents
+                  .filter((agent) => agent.ownerUserId === member.userId)
+                  .map((agent) => (
+                    <button
+                      key={agent.id}
+                      onClick={() =>
+                        void client
+                          .json(base + "/agents/" + agent.id, "DELETE")
+                          .then(refresh)
+                          .catch((cause) => setError(errorText(cause)))
+                      }
+                    >
+                      Remove @{agent.handle}
+                    </button>
+                  ))}
+              </details>
+            )}
+            <button
+              onClick={() =>
+                void client
+                  .json("/auth/logout", "POST")
+                  .then(() => location.reload())
+                  .catch((cause) => setError(errorText(cause)))
+              }
+            >
+              Sign out
+            </button>
+          </details>
+        ) : (
+          <div className={styles["rooms-identity"]}>
+            <span className={styles["rooms-avatar"]}>{member.displayName.slice(0, 1)}</span>
+            <div>
+              {member.displayName}
+              <small>{member.role}</small>
+            </div>
           </div>
-        </div>
+        )}
       </aside>
       <section className={styles["rooms-main"]}>
         <header className={styles["rooms-header"]}>
@@ -327,7 +458,10 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
                 <li key={agent.id}>
                   @{agent.handle}{" "}
                   <small>
-                    {agent.environmentId ?? agent.sourceKind} · {agent.model}
+                    {agent.ownerUserId
+                      ? "Personal BYOK"
+                      : (agent.environmentId ?? agent.sourceKind)}{" "}
+                    · {agent.model}
                   </small>
                 </li>
               ))}

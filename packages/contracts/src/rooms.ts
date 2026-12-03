@@ -48,6 +48,7 @@ export const RoomChannel = S.Struct({
   archivedAt: S.NullOr(text),
 });
 export const RoomMember = S.Struct({
+  userId: S.optional(S.NullOr(text)),
   id: text,
   roomId: text,
   displayName: text,
@@ -102,6 +103,7 @@ export const RoomAgentCreate = S.Union([
   }),
 ]);
 export const RoomAgent = S.Struct({
+  ownerUserId: S.optional(S.NullOr(text)),
   id: text,
   roomId: text,
   handle: slug,

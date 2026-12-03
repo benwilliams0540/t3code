@@ -25,6 +25,9 @@ import { MaxBodySize } from "effect/http/HttpIncomingMessage";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
 import { RoomError, RoomsService, layer as serviceLayer } from "./RoomsService.ts";
 import { isCrossOriginBrowserRequest } from "./RoomsAuth.ts";
+import { accountCookie, hashToken } from "./RoomsAuth.ts";
+import { oauth, configuredProviders, localClaimsEnabled } from "./RoomsOAuth.ts";
+import { requestUrl } from "../requestUrl.ts";
 import { now } from "./RoomsStore.ts";
 
 const headers = { "cache-control": "no-store" };
@@ -54,7 +57,25 @@ const route = <E, R>(
   method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
-) => HttpRouter.add(method, `${ROOM_API_PREFIX}${path}`, respond(effect));
+) =>
+  HttpRouter.add(
+    method,
+    `${ROOM_API_PREFIX}${path}`,
+    respond(
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        if (
+          method !== "GET" &&
+          !request.headers.authorization &&
+          (isCrossOriginBrowserRequest(request) ||
+            (request.headers.origin !== undefined &&
+              request.headers.origin !== Option.getOrUndefined(requestUrl(request))?.origin))
+        )
+          return yield* Effect.fail(new RoomError(403, "Origin denied."));
+        return yield* effect;
+      }),
+    ),
+  );
 
 const requireOwner = Effect.gen(function* () {
   const service = yield* RoomsService;
@@ -116,6 +137,53 @@ const fileRoute = (action: "roots" | "list" | "read" | "git") =>
   );
 
 const routes = Layer.mergeAll(
+  route(
+    "GET",
+    "/auth/providers",
+    Effect.suspend(() => json({ providers: configuredProviders(), local: localClaimsEnabled() })),
+  ),
+  route("POST", "/auth/:provider/start", oauth(false)),
+  route("GET", "/auth/:provider/callback", oauth(true)),
+  route(
+    "POST",
+    "/auth/logout",
+    Effect.gen(function* () {
+      const service = yield* RoomsService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      yield* service.store
+        .sql`UPDATE room_user_sessions SET revoked_at=${now()} WHERE token_hash=${hashToken(request.cookies[accountCookie] ?? "")}`;
+      return yield* HttpServerResponse.setCookie(empty(), accountCookie, "", {
+        httpOnly: true,
+        secure: true,
+        sameSite: "lax",
+        path: ROOM_API_PREFIX,
+        expires: new Date(0),
+      });
+    }),
+  ),
+  route(
+    "GET",
+    "/auth/account",
+    Effect.gen(function* () {
+      const service = yield* RoomsService;
+      const user = yield* service.auth.account(yield* HttpServerRequest.HttpServerRequest);
+      if (!user) return yield* Effect.fail(new RoomError(403, "Sign in required."));
+      return yield* json(
+        yield* service.store
+          .sql`SELECT provider,display_name AS displayName FROM room_user_identities WHERE user_id=${user.userId}`,
+      );
+    }),
+  ),
+  route(
+    "DELETE",
+    "/:roomId/agents/:id",
+    Effect.gen(function* () {
+      const { service, room, member, params } = yield* access(writers);
+      yield* service.deletePersonal(room.id, member.userId ?? null, params.id ?? "");
+      yield* service.changed(room.id);
+      return empty();
+    }),
+  ),
   fileRoute("roots"),
   fileRoute("list"),
   fileRoute("read"),
@@ -144,8 +212,13 @@ const routes = Layer.mergeAll(
     "GET",
     "",
     Effect.gen(function* () {
-      const { service, subject } = yield* requireOwner;
-      return yield* json(yield* service.store.listRooms(subject));
+      const service = yield* RoomsService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const subject = yield* service.auth.owner(request);
+      if (subject) return yield* json(yield* service.store.listRooms(subject));
+      const user = yield* service.auth.account(request);
+      if (!user) return yield* Effect.fail(new RoomError(403, "Sign in required."));
+      return yield* json(yield* service.store.listMemberships(user.userId));
     }),
   ),
   route(
@@ -166,7 +239,7 @@ const routes = Layer.mergeAll(
     Effect.gen(function* () {
       const service = yield* RoomsService;
       const request = yield* HttpServerRequest.HttpServerRequest;
-      if (isCrossOriginBrowserRequest(request)) {
+      if (!localClaimsEnabled() || isCrossOriginBrowserRequest(request)) {
         return yield* Effect.fail(new RoomError(403, "Room access denied."));
       }
       const { roomId, memberId, token } = yield* service.redeem(yield* read(RoomRedeem));
@@ -189,7 +262,7 @@ const routes = Layer.mergeAll(
         room,
         member,
         channels: yield* service.store.channels(room.id),
-        agents: yield* service.store.agents(room.id, member.role === "owner"),
+        agents: yield* service.store.agents(room.id, member.role === "owner", member.userId),
         unread: (yield* service.store.sql<{ channelId: string }>`
           SELECT channel_id AS channelId FROM room_messages
           LEFT JOIN room_read_cursors USING (room_id, channel_id)
@@ -284,7 +357,7 @@ const routes = Layer.mergeAll(
     "POST",
     "/:roomId/agents",
     Effect.gen(function* () {
-      const { service, member, room } = yield* access(["owner"]);
+      const { service, member, room } = yield* access(writers);
       const agent = yield* service.addAgent(member, room.projectId, yield* read(RoomAgentCreate));
       yield* service.changed(room.id);
       return yield* json(agent, 201);
@@ -294,10 +367,10 @@ const routes = Layer.mergeAll(
     "PATCH",
     "/:roomId/agents/:id",
     Effect.gen(function* () {
-      const { service, room, params } = yield* access(["owner"]);
+      const { service, room, params, member } = yield* access(writers);
       const { enabled } = yield* read(Schema.Struct({ enabled: Schema.Boolean }));
       yield* service.store.sql`UPDATE room_agents SET disabled_at = ${enabled ? null : now()}
-        WHERE room_id = ${room.id} AND id = ${params.id ?? ""}`;
+        WHERE room_id = ${room.id} AND id = ${params.id ?? ""} AND ((owner_user_id IS NULL AND ${member.role} = 'owner') OR owner_user_id=${member.userId ?? null})`;
       yield* service.changed(room.id);
       return empty();
     }),

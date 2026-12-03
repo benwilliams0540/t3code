@@ -119,7 +119,10 @@ const make = Effect.gen(function* () {
     return { id, token };
   });
 
-  const redeem = Effect.fn("redeemRoomInvite")(function* (input: typeof RoomRedeem.Type) {
+  const redeem = Effect.fn("redeemRoomInvite")(function* (
+    input: typeof RoomRedeem.Type,
+    userId: string | null = null,
+  ) {
     if (!(yield* auth.verify("invite", input.token)))
       return yield* newRoomError(403, "Invite is unavailable.");
     const token = yield* auth.issue("session");
@@ -134,8 +137,8 @@ const make = Effect.gen(function* () {
         RETURNING room_id AS roomId, role, created_by AS createdBy`;
         if (!invite) return yield* newRoomError(403, "Invite is unavailable.");
         const id = NodeCrypto.randomUUID();
-        yield* sql`INSERT INTO room_members (id, room_id, display_name, role, session_token_hash, invited_by, joined_at)
-        VALUES (${id}, ${invite.roomId}, ${input.displayName}, ${invite.role}, ${hashToken(token)}, ${invite.createdBy}, ${now()})`;
+        yield* sql`INSERT INTO room_members (id, room_id, display_name, role, session_token_hash, invited_by, joined_at,user_id)
+        VALUES (${id}, ${invite.roomId}, ${input.displayName}, ${invite.role}, ${userId ? null : hashToken(token)}, ${invite.createdBy}, ${now()},${userId})`;
         return { roomId: invite.roomId, memberId: id, token };
       }),
     );
@@ -147,6 +150,15 @@ const make = Effect.gen(function* () {
     input: typeof RoomAgentCreate.Type,
   ) {
     const id = NodeCrypto.randomUUID();
+    const personal = member.role !== "owner";
+    if (
+      personal &&
+      (!member.userId ||
+        input.sourceKind !== "byok_openai" ||
+        input.baseURL ||
+        member.role === "viewer")
+    )
+      return yield* newRoomError(403, "A personal account and BYOK provider are required.");
     const ceiling =
       input.runtimeModeCeiling ??
       (input.sourceKind === "byok_openai" ? "read_only" : "approval_required");
@@ -211,13 +223,13 @@ const make = Effect.gen(function* () {
     const save = Effect.gen(function* () {
       const [created] =
         yield* sql`INSERT INTO room_agents (id, room_id, handle, display_name, source_kind,
-        provider_instance_id, environment_id, remote_project_id, model, system_prompt, secret_reference, base_url, runtime_mode_ceiling, allow_member_invoke, added_by)
+        provider_instance_id, environment_id, remote_project_id, model, system_prompt, secret_reference, base_url, runtime_mode_ceiling, allow_member_invoke, added_by,owner_user_id)
         VALUES (${id}, ${member.roomId}, ${input.handle}, ${input.displayName}, ${input.sourceKind},
           ${input.sourceKind === "byok_openai" ? null : input.providerInstanceId},
           ${input.sourceKind === "peer_provider" ? input.environmentId : null},
           ${input.sourceKind === "peer_provider" ? input.remoteProjectId : null}, ${input.model},
           ${input.systemPrompt ?? null}, ${reference}, ${baseURL}, ${ceiling},
-          ${(input.allowMemberInvoke ?? input.sourceKind === "byok_openai") ? 1 : 0}, ${member.id})
+          ${(input.allowMemberInvoke ?? input.sourceKind === "byok_openai") ? 1 : 0}, ${member.id},${personal ? member.userId! : null})
         ON CONFLICT(room_id, handle) DO NOTHING RETURNING id`;
       if (!created) return yield* newRoomError(409, "Agent handle already exists.");
       return id;
@@ -225,7 +237,9 @@ const make = Effect.gen(function* () {
     const cleanup =
       reference === null ? Effect.void : secrets.remove(reference).pipe(Effect.ignore);
     yield* save.pipe(Effect.onError(() => cleanup));
-    return (yield* store.agents(member.roomId)).find((agent) => agent.id === id)!;
+    return (yield* store.agents(member.roomId, false, member.userId)).find(
+      (agent) => agent.id === id,
+    )!;
   });
 
   const post = Effect.fn("postRoomMessage")(function* (
@@ -323,6 +337,14 @@ const make = Effect.gen(function* () {
     createChannel,
     createInvite,
     redeem,
+    deletePersonal: Effect.fn(function* (roomId: string, userId: string | null, id: string) {
+      const [agent] = yield* sql<{
+        ref: string;
+      }>`SELECT secret_reference AS ref FROM room_agents WHERE room_id=${roomId} AND id=${id} AND owner_user_id=${userId}`;
+      if (!agent) return yield* newRoomError(404, "Agent unavailable.");
+      yield* secrets.remove(agent.ref);
+      yield* sql`UPDATE room_agents SET disabled_at=${now()},secret_reference=NULL,handle=${"deleted-" + id},display_name='Removed agent' WHERE id=${id}`;
+    }),
     addAgent,
     post,
     stream,

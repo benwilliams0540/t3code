@@ -49,7 +49,7 @@ export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(fu
     projectId: string | null,
   ) {
     const mentions = mentionedHandles(message.bodyMarkdown);
-    const agents = yield* store.dispatchAgents(message.roomId);
+    const agents = yield* store.dispatchAgents(message.roomId, member.userId);
     const targets = agents.filter((agent) => mentions.has(agent.handle));
 
     yield* Effect.forEach(
@@ -70,7 +70,9 @@ export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(fu
                   replyToMessageId: message.id,
                   authorKind: "agent",
                   authorId: agent.id,
-                  authorNameSnapshot: agent.displayName,
+                  authorNameSnapshot: agent.ownerUserId
+                    ? agent.displayName + " · Personal BYOK"
+                    : agent.displayName,
                   bodyMarkdown,
                   linkedEnvironmentId: agent.environmentId,
                   linkedThreadId,

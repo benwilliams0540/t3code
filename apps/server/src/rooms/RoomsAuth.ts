@@ -17,6 +17,7 @@ export const isCrossOriginBrowserRequest = (request: HttpServerRequest) =>
   request.headers["sec-fetch-site"] === "same-site" ||
   request.headers["sec-fetch-site"] === "cross-site";
 
+export const accountCookie = "rooms_account";
 export const hashToken = (token: string) =>
   NodeCrypto.createHash("sha256").update(token).digest("hex");
 
@@ -25,12 +26,14 @@ export const makeRoomPrincipalResolver = Effect.fn("makeRoomPrincipalResolver")(
 ) {
   const auth = yield* EnvironmentAuth;
   const signer = yield* PayloadSigner.make("rooms-signing-key");
-  const issue = Effect.fn("RoomPrincipalResolver.issue")(function* (purpose: "invite" | "session") {
+  const issue = Effect.fn("RoomPrincipalResolver.issue")(function* (
+    purpose: "invite" | "session" | "account",
+  ) {
     const nonce = NodeCrypto.randomBytes(32).toString("base64url");
     const signature = yield* signer.sign(`rooms:${purpose}:${nonce}`);
     return `${nonce}.${signature}`;
   });
-  const verify = (purpose: "invite" | "session", token: string) => {
+  const verify = (purpose: "invite" | "session" | "account", token: string) => {
     const match = /^([\w-]{43})\.([\w-]{43})$/.exec(token);
     return match ? signer.verify(`rooms:${purpose}:${match[1]}`, match[2]!) : Effect.succeed(false);
   };
@@ -45,6 +48,13 @@ export const makeRoomPrincipalResolver = Effect.fn("makeRoomPrincipalResolver")(
           : undefined,
       ),
     );
+  const account = Effect.fn("RoomsAuth.account")(function* (request: HttpServerRequest) {
+    const token = request.cookies[accountCookie] ?? "";
+    if (!(yield* verify("account", token))) return undefined;
+    return (yield* store.sql<{
+      userId: string;
+    }>`SELECT user_id AS userId FROM room_user_sessions WHERE token_hash=${hashToken(token)} AND revoked_at IS NULL AND expires_at > ${new Date().toISOString()}`)[0];
+  });
   const resolve = Effect.fn("RoomPrincipalResolver.resolve")(function* (
     request: HttpServerRequest,
     roomId: string,
@@ -55,10 +65,13 @@ export const makeRoomPrincipalResolver = Effect.fn("makeRoomPrincipalResolver")(
       return (yield* store.members(roomId)).find((member) => member.role === "owner");
     }
     if (isCrossOriginBrowserRequest(request)) return undefined;
+    const user = yield* account(request);
+    if (user) return (yield* store.members(roomId)).find((member) => member.userId === user.userId);
     const token = request.cookies[roomSessionCookieName(roomId)] ?? "";
     if (!(yield* verify("session", token))) return undefined;
     return (yield* store.memberSession(roomId, hashToken(token)))[0];
   });
-  return { owner, resolve, issue, verify };
+  const oauthSigner = yield* PayloadSigner.make("rooms-oauth-state");
+  return { oauthSigner, account, owner, resolve, issue, verify };
 });
 export type RoomPrincipalResolver = Effect.Success<ReturnType<typeof makeRoomPrincipalResolver>>;
