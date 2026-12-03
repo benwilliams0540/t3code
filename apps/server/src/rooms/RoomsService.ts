@@ -70,8 +70,8 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const id = NodeCrypto.randomUUID();
         const [created] =
-          yield* sql`INSERT INTO rooms (id, slug, name, description, owner_subject, project_id, created_at)
-        VALUES (${id}, ${input.slug}, ${input.name}, ${input.description ?? ""}, ${subject}, ${input.projectId ?? null}, ${now()})
+          yield* sql`INSERT INTO rooms (id, slug, name, description, owner_subject, project_id, allow_member_files, created_at)
+        VALUES (${id}, ${input.slug}, ${input.name}, ${input.description ?? ""}, ${subject}, ${input.projectId ?? null}, 1, ${now()})
         ON CONFLICT(slug) DO NOTHING RETURNING id`;
         if (!created) return yield* newRoomError(409, "Room slug already exists.");
         yield* sql`INSERT INTO room_members (id, room_id, display_name, role, joined_at)

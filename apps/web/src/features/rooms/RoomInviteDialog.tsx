@@ -135,7 +135,7 @@ export function RoomInviteDialog({
           : {
               sourceKind: "byok_openai",
               apiKey: fields.get("apiKey"),
-              allowMemberInvoke: true,
+              allowMemberInvoke: fields.has("allowMemberInvoke"),
               ...(preset === "custom" ? { baseURL: fields.get("baseURL") } : { preset }),
               systemPrompt: fields.get("systemPrompt"),
             }),
@@ -617,6 +617,10 @@ export function RoomInviteDialog({
                       rows={2}
                       placeholder={gt`How should this agent help?`}
                     />
+                  </label>
+                  <label className={styles["rooms-checkbox"]}>
+                    <input type="checkbox" name="allowMemberInvoke" defaultChecked />{" "}
+                    <T>Allow member mentions</T>
                   </label>
                   <button className={styles["rooms-primary"]} disabled={busy}>
                     <T>Add API agent</T>

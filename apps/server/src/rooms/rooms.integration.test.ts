@@ -107,6 +107,17 @@ it("connects two invited people, streams chat and agent output, and isolates roo
   const fixture = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rooms-files-"));
   const workspaceRoot = NodePath.join(fixture, "shared");
   NodeFS.mkdirSync(workspaceRoot);
+  for (const name of [
+    ".env",
+    ".env.local",
+    ".env.example",
+    "cert.pem",
+    "tls.key",
+    "id_rsa",
+    "id_ed25519",
+  ]) {
+    NodeFS.writeFileSync(NodePath.join(workspaceRoot, name), "fixture");
+  }
   const git = (...args: string[]) =>
     NodeChildProcess.execFileSync("git", args, { cwd: fixture, encoding: "utf8" });
   git("init", "-q");
@@ -314,6 +325,8 @@ it("connects two invited people, streams chat and agent output, and isolates roo
     expect((await call("/ws", "GET", alice)).status).toBe(401);
     expect((await call("/mcp", "GET", alice)).status).toBe(401);
     expect((await call("/api/rooms", "GET", alice)).status).toBe(403);
+    expect((await call(`${path}/files/roots`, "GET", alice)).status).toBe(200);
+    expect((await call(path, "PATCH", owner, { allowMemberFiles: false })).status).toBe(204);
     expect((await call(`${path}/files/roots`, "GET", alice)).status).toBe(403);
     expect((await call(path, "PATCH", alice, { allowMemberFiles: true })).status).toBe(403);
     expect((await call(path, "PATCH", owner, { allowMemberFiles: true })).status).toBe(204);
@@ -321,7 +334,19 @@ it("connects two invited people, streams chat and agent output, and isolates roo
     const key = root!.key;
     const readFile = (file: string) =>
       call(`${path}/files/read?${new URLSearchParams({ root: key, path: file })}`, "GET", alice);
-    for (const invalid of ["../private.txt", "/private.txt", ".git/config", "link.txt"]) {
+    expect((await readFile(".env.example")).status).toBe(200);
+    for (const invalid of [
+      ".env",
+      ".env.local",
+      "cert.pem",
+      "tls.key",
+      "id_rsa",
+      "id_ed25519",
+      "../private.txt",
+      "/private.txt",
+      ".git/config",
+      "link.txt",
+    ]) {
       expect((await readFile(invalid)).status).toBe(400);
     }
     const large = decodeFileRead(await (await readFile("large.txt")).json());

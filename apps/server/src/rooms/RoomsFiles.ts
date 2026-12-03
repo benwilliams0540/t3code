@@ -14,6 +14,8 @@ const validPart = (part: string) =>
   part !== "." &&
   part !== ".." &&
   part.toLowerCase() !== ".git" &&
+  !(part !== ".env.example" && /^\.env(?:\.|$)/i.test(part)) &&
+  !/(?:\.pem$|\.key$|^id_rsa$|^id_ed25519$)/i.test(part) &&
   !/[\\:\u0000-\u001f]/.test(part);
 
 async function resolveEntry(root: string, relative: string, allowMissing = false) {
