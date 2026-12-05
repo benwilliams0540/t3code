@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - Token hashing and constant-time comparison use node:crypto.
 import * as NodeCrypto from "node:crypto";
 import {
   AuthSettingsWriteScope,
@@ -12,7 +13,7 @@ import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 import { localClaimsEnabled } from "./RoomsOAuthConfig.ts";
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import * as PayloadSigner from "../auth/PayloadSigner.ts";
-import type { RoomsStore } from "./RoomsStore.ts";
+import { now, type RoomsStore } from "./RoomsStore.ts";
 
 export const isCrossOriginBrowserRequest = (request: HttpServerRequest) =>
   request.headers["sec-fetch-site"] === "same-site" ||
@@ -54,7 +55,7 @@ export const makeRoomPrincipalResolver = Effect.fn("makeRoomPrincipalResolver")(
     if (!(yield* verify("account", token))) return undefined;
     return (yield* store.sql<{
       userId: string;
-    }>`SELECT user_id AS userId FROM room_user_sessions WHERE token_hash=${hashToken(token)} AND revoked_at IS NULL AND expires_at > ${new Date().toISOString()}`)[0];
+    }>`SELECT user_id AS userId FROM room_user_sessions WHERE token_hash=${hashToken(token)} AND revoked_at IS NULL AND expires_at > ${now()}`)[0];
   });
   const resolve = Effect.fn("RoomPrincipalResolver.resolve")(function* (
     request: HttpServerRequest,

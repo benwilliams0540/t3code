@@ -35,20 +35,21 @@ const headers = { "cache-control": "no-store" };
 const json = (body: unknown, status = 200) => HttpServerResponse.json(body, { status, headers });
 const empty = () => HttpServerResponse.empty({ status: 204, headers });
 const encode = Schema.encodeEffect(Schema.fromJsonString(RoomStreamEvent));
+const isRoomError = Schema.is(RoomError);
 
 const read = Effect.fn("RoomsHttp.read")(function* <A>(schema: Schema.Codec<A, unknown>) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   return yield* request.json.pipe(
     Effect.provideService(MaxBodySize, ByteSize.bytes(64 * 1024)),
     Effect.flatMap(Schema.decodeUnknownEffect(schema)),
-    Effect.mapError(() => new RoomError(400, "Invalid request body.")),
+    Effect.mapError(() => new RoomError({ status: 400, message: "Invalid request body." })),
   );
 });
 
 const respond = <E, R>(effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
   effect.pipe(
     Effect.catch((error) =>
-      error instanceof RoomError
+      isRoomError(error)
         ? json({ message: error.message }, error.status)
         : json({ message: "Room request failed." }, 500),
     ),
@@ -75,7 +76,7 @@ const route = <E, R>(
             (request.headers.origin !== undefined &&
               request.headers.origin !== Option.getOrUndefined(requestUrl(request))?.origin))
         )
-          return yield* Effect.fail(new RoomError(403, "Origin denied."));
+          return yield* new RoomError({ status: 403, message: "Origin denied." });
         return yield* effect;
       }),
     ),
@@ -85,7 +86,8 @@ const requireOwner = Effect.gen(function* () {
   const service = yield* RoomsService;
   const request = yield* HttpServerRequest.HttpServerRequest;
   const subject = yield* service.auth.owner(request);
-  if (!subject) return yield* Effect.fail(new RoomError(403, "Host authentication required."));
+  if (!subject)
+    return yield* new RoomError({ status: 403, message: "Host authentication required." });
   return { service, subject };
 });
 
@@ -96,7 +98,7 @@ const access = Effect.fn("RoomsHttp.access")(function* (roles?: ReadonlyArray<Ro
   const [room] = yield* service.store.room(params.roomId ?? "");
   const member = room && (yield* service.auth.resolve(request, room.id, room.ownerSubject));
   if (!member || (roles && !roles.includes(member.role))) {
-    return yield* Effect.fail(new RoomError(403, "Room access denied."));
+    return yield* new RoomError({ status: 403, message: "Room access denied." });
   }
   const { ownerSubject: _, ...publicRoom } = room;
   return { service, member, room: publicRoom, params, request };
@@ -110,12 +112,12 @@ const channelAccess = Effect.fn("RoomsHttp.channelAccess")(function* (
     context.room.id,
     context.params.channelId ?? "",
   );
-  if (!channel) return yield* Effect.fail(new RoomError(404, "Channel is unavailable."));
+  if (!channel) return yield* new RoomError({ status: 404, message: "Channel is unavailable." });
   const after = Number(
     new URL(context.request.url, "http://rooms.invalid").searchParams.get("after") ?? "0",
   );
   if (!Number.isSafeInteger(after) || after < 0)
-    return yield* Effect.fail(new RoomError(400, "Invalid sequence."));
+    return yield* new RoomError({ status: 400, message: "Invalid sequence." });
   return { ...context, channel, after };
 });
 
@@ -130,12 +132,16 @@ const fileRoute = (action: "roots" | "list" | "read" | "git") =>
     Effect.gen(function* () {
       const { service, room, member, request } = yield* access();
       if (!room.projectId || (member.role !== "owner" && !room.allowMemberFiles)) {
-        return yield* Effect.fail(new RoomError(403, "Room files access denied."));
+        return yield* new RoomError({ status: 403, message: "Room files access denied." });
       }
       const query = new URL(request.url, "http://rooms.invalid").searchParams;
       const body = yield* service.files
         .browse(room.projectId, action, query)
-        .pipe(Effect.mapError(() => new RoomError(400, "Project path or file is unavailable.")));
+        .pipe(
+          Effect.mapError(
+            () => new RoomError({ status: 400, message: "Project path or file is unavailable." }),
+          ),
+        );
       return yield* json(body);
     }),
   );
@@ -161,6 +167,7 @@ const routes = Layer.mergeAll(
         secure: true,
         sameSite: "lax",
         path: ROOM_API_PREFIX,
+        // @effect-diagnostics-next-line globalDateInEffect:off - Fixed epoch date that clears the cookie.
         expires: new Date(0),
       });
     }),
@@ -171,7 +178,7 @@ const routes = Layer.mergeAll(
     Effect.gen(function* () {
       const service = yield* RoomsService;
       const user = yield* service.auth.account(yield* HttpServerRequest.HttpServerRequest);
-      if (!user) return yield* Effect.fail(new RoomError(403, "Sign in required."));
+      if (!user) return yield* new RoomError({ status: 403, message: "Sign in required." });
       return yield* json(
         yield* service.store
           .sql`SELECT provider,display_name AS displayName FROM room_user_identities WHERE user_id=${user.userId}`,
@@ -221,7 +228,7 @@ const routes = Layer.mergeAll(
       const subject = yield* service.auth.owner(request);
       if (subject) return yield* json(yield* service.store.listRooms(subject));
       const user = yield* service.auth.account(request);
-      if (!user) return yield* Effect.fail(new RoomError(403, "Sign in required."));
+      if (!user) return yield* new RoomError({ status: 403, message: "Sign in required." });
       return yield* json(yield* service.store.listMemberships(user.userId));
     }),
   ),
@@ -244,7 +251,7 @@ const routes = Layer.mergeAll(
       const service = yield* RoomsService;
       const request = yield* HttpServerRequest.HttpServerRequest;
       if (!localClaimsEnabled() || isCrossOriginBrowserRequest(request)) {
-        return yield* Effect.fail(new RoomError(403, "Room access denied."));
+        return yield* new RoomError({ status: 403, message: "Room access denied." });
       }
       const { roomId, memberId, token } = yield* service.redeem(yield* read(RoomRedeem));
       yield* service.changed(roomId);
@@ -298,7 +305,7 @@ const routes = Layer.mergeAll(
       const { service, member } = yield* access(managers);
       const input = yield* read(RoomInviteCreate);
       if (input.role === "admin" && member.role !== "owner") {
-        return yield* Effect.fail(new RoomError(403, "Only the host can invite admins."));
+        return yield* new RoomError({ status: 403, message: "Only the host can invite admins." });
       }
       const { token, id } = yield* service.createInvite(member, input);
       const runtime = yield* Effect.serviceOption(CloudManagedEndpointRuntime);
@@ -332,7 +339,8 @@ const routes = Layer.mergeAll(
       const [updated] =
         yield* sql`UPDATE room_members SET role = ${role} WHERE room_id = ${room.id} AND id = ${params.id ?? ""}
       AND revoked_at IS NULL AND role != 'owner' AND (${member.role} = 'owner' OR (role != 'admin' AND ${role} != 'admin')) RETURNING id`;
-      if (!updated) return yield* Effect.fail(new RoomError(403, "Member cannot be managed."));
+      if (!updated)
+        return yield* new RoomError({ status: 403, message: "Member cannot be managed." });
       yield* service.changed(room.id);
       return empty();
     }),
@@ -376,7 +384,7 @@ const routes = Layer.mergeAll(
       const [updated] = yield* service.store
         .sql`UPDATE room_agents SET disabled_at = ${enabled ? null : now()}
         WHERE room_id = ${room.id} AND id = ${params.id ?? ""} AND ((owner_user_id IS NULL AND ${member.role} = 'owner') OR owner_user_id=${member.userId ?? null}) RETURNING id`;
-      if (!updated) return yield* Effect.fail(new RoomError(403, "Agent access denied."));
+      if (!updated) return yield* new RoomError({ status: 403, message: "Agent access denied." });
       yield* service.changed(room.id);
       return empty();
     }),

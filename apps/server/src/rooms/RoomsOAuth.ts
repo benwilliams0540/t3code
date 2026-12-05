@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDateInEffect:off globalJsonInEffect:off globalFetchInEffect:off - Prototype OAuth sign-in: plain fetch, Date and JSON until this flow moves onto HttpClient and Clock with time-controlled tests.
 import * as NodeCrypto from "node:crypto";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -23,13 +24,14 @@ const profileResponse = Schema.decodeUnknownSync(
   }),
 );
 const options = { httpOnly: true, secure: true, sameSite: "lax", path: "/api/rooms" } as const;
-const failure = () => new RoomError(403, "Sign-in failed. Open the invite and try again.");
+const failure = () =>
+  new RoomError({ status: 403, message: "Sign-in failed. Open the invite and try again." });
 export const oauth = Effect.fn("RoomsOAuth.authorize")(function* (callback: boolean) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = Option.getOrUndefined(requestUrl(request));
   const { provider } = yield* HttpRouter.params;
   const app = oauthConfig(provider ?? "");
-  if (!url || !app) return yield* Effect.fail(failure());
+  if (!url || !app) return yield* failure();
 
   const redirect = url.origin + "/api/rooms/auth/" + app.name + "/callback";
   const [authorize, tokenEndpoint, profileEndpoint, scope] = app.endpoints;
@@ -42,7 +44,7 @@ export const oauth = Effect.fn("RoomsOAuth.authorize")(function* (callback: bool
       invite !== null &&
       (typeof invite !== "string" || !(yield* service.auth.verify("invite", invite)))
     )
-      return yield* Effect.fail(failure());
+      return yield* failure();
     const state = NodeCrypto.randomBytes(32).toString("base64url");
     const verifier = NodeCrypto.randomBytes(32).toString("base64url");
     const payload = Buffer.from(
@@ -71,7 +73,7 @@ export const oauth = Effect.fn("RoomsOAuth.authorize")(function* (callback: bool
   }
   const [payload, signature] = (request.cookies.rooms_oauth ?? "").split(".");
   if (!payload || !signature || !(yield* signer.verify(payload, signature)))
-    return yield* Effect.fail(failure());
+    return yield* failure();
   const pending = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
     state: string;
     verifier: string;
@@ -86,7 +88,7 @@ export const oauth = Effect.fn("RoomsOAuth.authorize")(function* (callback: bool
     pending.redirect !== redirect ||
     pending.expiry <= Date.now()
   )
-    return yield* Effect.fail(failure());
+    return yield* failure();
   const identity = yield* Effect.tryPromise({
     try: async () => {
       const token = await fetch(tokenEndpoint, {
@@ -148,7 +150,7 @@ export const oauth = Effect.fn("RoomsOAuth.authorize")(function* (callback: bool
           ? yield* service.redeem({ token: pending.invite, displayName: identity.name }, userId)
           : undefined);
       const destination = room?.roomId ?? (yield* service.store.listMemberships(userId))[0]?.id;
-      if (!destination) return yield* Effect.fail(failure());
+      if (!destination) return yield* failure();
       yield* sql`INSERT INTO room_user_sessions(token_hash,user_id,expires_at) VALUES(${hashToken(session)},${userId},${new Date(Date.now() + 2592000000).toISOString()})`;
       return destination;
     }),

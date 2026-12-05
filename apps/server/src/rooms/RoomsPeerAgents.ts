@@ -16,6 +16,10 @@ import { PeerLinks } from "../peer/PeerLinks.ts";
 import { PeerMcpClient } from "../peer/PeerMcpClient.ts";
 import { now, type RoomsStore } from "./RoomsStore.ts";
 
+class RoomPeerAgentError extends Schema.TaggedError<RoomPeerAgentError>()("RoomPeerAgentError", {
+  message: Schema.String,
+}) {}
+
 const modes = {
   approval_required: "approval-required",
   auto_accept_edits: "auto-accept-edits",
@@ -99,7 +103,7 @@ export const makeRoomsPeerAgents = Effect.gen(function* () {
       runtimeModeCeiling === "read_only" ||
       !(yield* links.enabled)
     ) {
-      return yield* Effect.fail(new Error("Peer agent unavailable."));
+      return yield* new RoomPeerAgentError({ message: "Peer agent unavailable." });
     }
     const mode = modes[runtimeModeCeiling];
     const { sql } = store;
