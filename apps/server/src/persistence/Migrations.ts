@@ -137,7 +137,7 @@ import Migration0123 from "./Migrations/123_WorkflowRunTagIndex.ts";
 import Migration0124 from "./Migrations/124_PullRequestThreadIndex.ts";
 import Migration0125 from "./Migrations/125_WorkflowRunReferenceLookup.ts";
 import Migration0126 from "./Migrations/126_ScheduledTaskPendingOutcome.ts";
-import Migration0129 from "../rooms/129_RoomsAccountsAndPersonalByok.ts";
+import Migration0129 from "./Migrations/129_RoomsAccountsAndPersonalByok.ts";
 import Migration0128 from "./Migrations/128_RoomsPeerAndFiles.ts";
 import Migration0127 from "./Migrations/127_Rooms.ts";
 
