@@ -1,12 +1,17 @@
+// @effect-diagnostics nodeBuiltinImport:off - Walks project folders with lstat and O_NOFOLLOW, which Effect's FileSystem does not expose.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { ProjectService } from "../project/ProjectService.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 
-class RoomFileError extends Error {}
+class RoomFileError extends Schema.TaggedError<RoomFileError>()("RoomFileError", {
+  message: Schema.String,
+}) {}
+const isRoomFileError = Schema.is(RoomFileError);
 
 const limit = 256 * 1024;
 const validPart = (part: string) =>
@@ -20,11 +25,11 @@ const validPart = (part: string) =>
 
 async function resolveEntry(root: string, relative: string, allowMissing = false) {
   const parts = relative ? relative.split("/") : [];
-  if (!parts.every(validPart)) throw new RoomFileError("Invalid project NodePath.");
+  if (!parts.every(validPart)) throw new RoomFileError({ message: "Invalid project NodePath." });
   let filename = root;
   let info = await NodeFSP.lstat(root);
   for (const part of parts) {
-    if (!info.isDirectory()) throw new RoomFileError("Project path is unavailable.");
+    if (!info.isDirectory()) throw new RoomFileError({ message: "Project path is unavailable." });
     filename = NodePath.join(filename, part);
     try {
       info = await NodeFSP.lstat(filename);
@@ -35,10 +40,10 @@ async function resolveEntry(root: string, relative: string, allowMissing = false
       throw error;
     }
     if (!info.isDirectory() && !info.isFile())
-      throw new RoomFileError("Unsupported project NodePath.");
+      throw new RoomFileError({ message: "Unsupported project NodePath." });
   }
   if ((await NodeFSP.realpath(filename)) !== filename)
-    throw new RoomFileError("Unsupported project NodePath.");
+    throw new RoomFileError({ message: "Unsupported project NodePath." });
   return { filename, info };
 }
 
@@ -46,7 +51,9 @@ const disk = <A>(run: () => Promise<A>) =>
   Effect.tryPromise({
     try: run,
     catch: (error) =>
-      error instanceof RoomFileError ? error : new RoomFileError("Project path is unavailable."),
+      isRoomFileError(error)
+        ? error
+        : new RoomFileError({ message: "Project path is unavailable." }),
   });
 
 export const makeRoomsFiles = Effect.gen(function* () {
@@ -55,7 +62,7 @@ export const makeRoomsFiles = Effect.gen(function* () {
   const roots = Effect.fn("RoomsFiles.roots")(function* (projectId: string) {
     const { projects: snapshot } = yield* projects.snapshot;
     const project = snapshot.find((entry) => entry.id === projectId && entry.deletedAt === null);
-    if (!project) return yield* Effect.fail(new RoomFileError("Room project is unavailable."));
+    if (!project) return yield* new RoomFileError({ message: "Room project is unavailable." });
     const folders = [
       { path: project.workspaceRoot, name: project.title },
       ...(project.trackedFolders ?? []),
@@ -79,13 +86,13 @@ export const makeRoomsFiles = Effect.gen(function* () {
     const available = yield* roots(projectId);
     if (action === "roots") return available.map(({ key, name }) => ({ key, name }));
     const selected = available.find(({ key }) => key === query.get("root"));
-    if (!selected) return yield* Effect.fail(new RoomFileError("Unknown project root."));
+    if (!selected) return yield* new RoomFileError({ message: "Unknown project root." });
     const root = yield* disk(async () => {
       // The project folder may be reached through a symlink (macOS temp folders, a linked
       // drive). Everything below works from its real path; links inside it stay rejected.
       const physical = await NodeFSP.realpath(selected.path);
       if (physical.split(NodePath.sep).some((part) => part.toLowerCase() === ".git")) {
-        throw new RoomFileError("Unsupported project root.");
+        throw new RoomFileError({ message: "Unsupported project root." });
       }
       return physical;
     });
@@ -95,7 +102,7 @@ export const makeRoomsFiles = Effect.gen(function* () {
     if (action === "list") {
       const cursor = Number(query.get("cursor") ?? "0");
       if (!Number.isSafeInteger(cursor) || cursor < 0 || !entry.info?.isDirectory()) {
-        return yield* Effect.fail(new RoomFileError("Invalid directory or cursor."));
+        return yield* new RoomFileError({ message: "Invalid directory or cursor." });
       }
       return yield* disk(async () => {
         const children = (await NodeFSP.readdir(entry.filename, { withFileTypes: true }))
@@ -117,7 +124,7 @@ export const makeRoomsFiles = Effect.gen(function* () {
 
     if (action === "read") {
       if (!entry.info?.isFile())
-        return yield* Effect.fail(new RoomFileError("Choose a text file."));
+        return yield* new RoomFileError({ message: "Choose a text file." });
       return yield* disk(async () => {
         const file = await NodeFSP.open(
           entry.filename,
@@ -126,20 +133,20 @@ export const makeRoomsFiles = Effect.gen(function* () {
         try {
           const stat = await file.stat();
           if (!stat.isFile() || stat.ino !== entry.info?.ino || stat.dev !== entry.info.dev) {
-            throw new RoomFileError("Project file changed. Try again.");
+            throw new RoomFileError({ message: "Project file changed. Try again." });
           }
           const buffer = Buffer.alloc(limit + 1);
           const { bytesRead } = await file.read(buffer);
           const truncated = bytesRead > limit;
           const bytes = buffer.subarray(0, Math.min(bytesRead, limit));
-          if (bytes.includes(0)) throw new RoomFileError("Choose a UTF-8 text file.");
+          if (bytes.includes(0)) throw new RoomFileError({ message: "Choose a UTF-8 text file." });
           try {
             return {
               text: new TextDecoder("utf-8", { fatal: true }).decode(bytes, { stream: truncated }),
               truncated,
             };
           } catch {
-            throw new RoomFileError("Choose a UTF-8 text file.");
+            throw new RoomFileError({ message: "Choose a UTF-8 text file." });
           }
         } finally {
           await file.close();
@@ -163,7 +170,7 @@ export const makeRoomsFiles = Effect.gen(function* () {
     const repo = top.stdout.trimEnd();
     const subtree = NodePath.relative(repo, entry.filename);
     if (subtree.startsWith("../") || NodePath.isAbsolute(subtree)) {
-      return yield* Effect.fail(new RoomFileError("Git project is unavailable."));
+      return yield* new RoomFileError({ message: "Git project is unavailable." });
     }
     const scope = subtree || ".";
     const status = yield* execute(repo, [
@@ -177,7 +184,7 @@ export const makeRoomsFiles = Effect.gen(function* () {
       scope,
     ]);
     if (status.exitCode !== 0)
-      return yield* Effect.fail(new RoomFileError("Git status is unavailable."));
+      return yield* new RoomFileError({ message: "Git status is unavailable." });
     const prefix = NodePath.relative(repo, root).split(NodePath.sep).filter(Boolean).join("/");
     const records = status.stdout.split("\0").slice(0, -1);
     const entries = yield* Effect.forEach(
@@ -215,7 +222,7 @@ export const makeRoomsFiles = Effect.gen(function* () {
       { concurrency: 2 },
     );
     if (staged.exitCode !== 0 || unstaged.exitCode !== 0) {
-      return yield* Effect.fail(new RoomFileError("Git diff is unavailable."));
+      return yield* new RoomFileError({ message: "Git diff is unavailable." });
     }
     return {
       entries: changed,

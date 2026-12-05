@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - Room and invite ids come from node:crypto, as in the rest of Rooms.
 import * as NodeCrypto from "node:crypto";
 import type {
   RoomAgentCreate,
@@ -9,10 +10,13 @@ import type {
   RoomRedeem,
   RoomStreamEvent,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -24,14 +28,10 @@ import { makeRoomsPeerAgents } from "./RoomsPeerAgents.ts";
 import { makeRoomsFiles } from "./RoomsFiles.ts";
 import { makeRoomsStore, now } from "./RoomsStore.ts";
 
-export class RoomError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
+export class RoomError extends Schema.TaggedError<RoomError>()("RoomError", {
+  status: Schema.Number,
+  message: Schema.String,
+}) {}
 
 const make = Effect.gen(function* () {
   const store = yield* makeRoomsStore;
@@ -109,14 +109,17 @@ const make = Effect.gen(function* () {
     input: typeof RoomInviteCreate.Type,
   ) {
     const timestamp = input.expiresAt === undefined ? null : Date.parse(input.expiresAt);
-    if (timestamp !== null && (!Number.isFinite(timestamp) || timestamp <= Date.now())) {
+    if (
+      timestamp !== null &&
+      (!Number.isFinite(timestamp) || timestamp <= (yield* Clock.currentTimeMillis))
+    ) {
       return yield* newRoomError(400, "Invite expiry must be in the future.");
     }
     const token = yield* auth.issue("invite");
     const id = NodeCrypto.randomUUID();
     yield* sql`INSERT INTO room_invites (id, room_id, token_hash, role, max_uses, expires_at, created_by, label)
       VALUES (${id}, ${member.roomId}, ${hashToken(token)}, ${input.role}, ${input.maxUses ?? null},
-        ${timestamp === null ? null : new Date(timestamp).toISOString()}, ${member.id}, ${input.label?.trim() || null})`;
+        ${timestamp === null ? null : DateTime.formatIso(DateTime.makeUnsafe(timestamp))}, ${member.id}, ${input.label?.trim() || null})`;
     return { id, token };
   });
 
@@ -210,7 +213,7 @@ const make = Effect.gen(function* () {
                 ? "https://openrouter.ai/api/v1"
                 : "https://api.openai.com/v1"),
           ),
-        catch: () => new RoomError(400, "Invalid API base URL."),
+        catch: () => new RoomError({ status: 400, message: "Invalid API base URL." }),
       });
       if (
         parsed.protocol !== "https:" ||
@@ -360,7 +363,7 @@ const make = Effect.gen(function* () {
 });
 
 const newRoomError = (status: number, message: string) =>
-  Effect.fail(new RoomError(status, message));
+  Effect.fail(new RoomError({ status, message }));
 
 export class RoomsService extends Context.Service<RoomsService, Effect.Success<typeof make>>()(
   "t3/rooms/RoomsService",

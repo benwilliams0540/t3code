@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - Builds a real git fixture on disk and signs test tokens.
 import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -37,6 +38,10 @@ import { PeerMcpClient } from "../peer/PeerMcpClient.ts";
 import { ProjectService } from "../project/ProjectService.ts";
 import { GitVcsDriver, type ExecuteGitInput } from "../vcs/GitVcsDriver.ts";
 import * as RoomsHttp from "./http.ts";
+
+class MockPeerError extends Schema.TaggedError<MockPeerError>()("MockPeerError", {
+  message: Schema.String,
+}) {}
 
 const inviteResult = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -179,9 +184,10 @@ it("connects two invited people, streams chat and agent output, and isolates roo
       arguments: args,
       success,
     }: Parameters<PeerMcpClient["Service"]["call"]>[0]) =>
-      Effect.suspend((): Effect.Effect<unknown, Error> => {
+      Effect.suspend((): Effect.Effect<unknown, MockPeerError> => {
         expect(success).toBeDefined();
-        if (!reachable || environmentId === "offline") return Effect.fail(new Error("offline"));
+        if (!reachable || environmentId === "offline")
+          return Effect.fail(new MockPeerError({ message: "offline" }));
         switch (tool) {
           case "orchestrator_capabilities":
             return Effect.succeed({
@@ -207,7 +213,7 @@ it("connects two invited people, streams chat and agent output, and isolates roo
               items: [{ runId: "peer-run", type: "assistant_message", text: "Peer reply" }],
             });
           default:
-            return Effect.fail(new Error("unexpected MCP tool"));
+            return Effect.fail(new MockPeerError({ message: "unexpected MCP tool" }));
         }
       }),
   } as unknown as PeerMcpClient["Service"]);

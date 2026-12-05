@@ -18,5 +18,5 @@ it("validates invite roles, agent sources, messages and stream events", () => {
     delta: "hey",
   } as const;
   const wire = Schema.fromJsonString(RoomStreamEvent);
-  expect(Schema.decodeUnknownSync(wire)(Schema.encodeSync(wire)(event))).toEqual(event);
+  expect(Schema.decodeSync(wire)(Schema.encodeSync(wire)(event))).toEqual(event);
 });

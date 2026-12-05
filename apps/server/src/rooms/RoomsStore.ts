@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - Row ids come from node:crypto.
 import * as NodeCrypto from "node:crypto";
 import type {
   Room,
@@ -11,6 +12,7 @@ import type {
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+// @effect-diagnostics-next-line globalDate:off - Synchronous timestamp helper used inside SQL templates across Rooms.
 export const now = () => new Date().toISOString();
 export const makeRoomsStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
