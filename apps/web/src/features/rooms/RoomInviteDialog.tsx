@@ -88,9 +88,8 @@ export function RoomInviteDialog({
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
   const invite = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
