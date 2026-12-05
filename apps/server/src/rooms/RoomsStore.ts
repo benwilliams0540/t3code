@@ -94,6 +94,22 @@ export const makeRoomsStore = Effect.gen(function* () {
     context: (roomId: string, channelId: string, through: number) => sql<RoomMessage>`
       SELECT ${messageFields} FROM room_messages
       WHERE room_id = ${roomId} AND channel_id = ${channelId} AND seq <= ${through} ORDER BY seq DESC LIMIT 30`,
+    /**
+     * The 30 messages before `before`, newest first, without turn placeholders. With `threadOf`,
+     * only those after the last mention that agent's thread ran, and none of its own.
+     */
+    earlier: (roomId: string, channelId: string, before: number, threadOf: string | null) =>
+      sql<RoomMessage>`
+      SELECT ${messageFields} FROM room_messages
+      WHERE room_id = ${roomId} AND channel_id = ${channelId} AND seq < ${before}
+        AND NOT (author_kind = 'agent' AND linked_thread_id IS NOT NULL AND linked_run_id IS NULL)
+        AND (${threadOf} IS NULL OR (NOT (author_kind = 'agent' AND author_id = ${threadOf})
+          AND seq > COALESCE((SELECT MAX(asked.seq) FROM room_messages reply
+            JOIN room_messages asked ON asked.id = reply.reply_to_message_id
+            WHERE reply.room_id = ${roomId} AND reply.channel_id = ${channelId}
+              AND reply.author_kind = 'agent' AND reply.author_id = ${threadOf}
+              AND reply.linked_run_id IS NOT NULL), 0)))
+      ORDER BY seq DESC LIMIT 30`,
     append: (message: Omit<RoomMessage, "id" | "seq" | "createdAt">, requestId: string) =>
       sql.withTransaction(
         Effect.gen(function* () {

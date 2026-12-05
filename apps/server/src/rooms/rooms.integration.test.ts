@@ -164,6 +164,7 @@ it("connects two invited people, streams chat and agent output, and isolates roo
   } as unknown as GitVcsDriver["Service"]);
   let reachable = true;
   let launches = 0;
+  const peerPrompts: string[] = [];
   const peers = Layer.succeed(PeerLinks, {
     enabled: Effect.succeed(true),
     list: Effect.succeed([
@@ -197,6 +198,7 @@ it("connects two invited people, streams chat and agent output, and isolates roo
           case "t3_thread_send":
             expect(args.mode).toBe("queue");
             expect(args.threadId).toBe("peer-thread");
+            peerPrompts.push(String(args.message));
             return Effect.succeed({ runId: "peer-run" });
           case "t3_thread_wait":
             return Effect.succeed({ timedOut: false, status: "completed" });
@@ -213,6 +215,8 @@ it("connects two invited people, streams chat and agent output, and isolates roo
     command: Parameters<Orchestrator.OrchestratorV2Shape["dispatch"]>[0];
     limit: unknown;
   }> = [];
+  const sent = () =>
+    commands.flatMap(({ command }) => (command.type === "message.dispatch" ? [command] : []));
   const orchestrator = Layer.succeed(Orchestrator.OrchestratorV2, {
     streamStoredEventsFrom: () =>
       Stream.make({
@@ -220,8 +224,7 @@ it("connects two invited people, streams chat and agent output, and isolates roo
           type: "run.updated",
           payload: {
             id: "mock-run",
-            userMessageId:
-              commands[1]?.command.type === "message.dispatch" ? commands[1].command.messageId : "",
+            userMessageId: sent().at(-1)?.messageId ?? "",
             status: "completed",
           },
         },
@@ -478,6 +481,21 @@ it("connects two invited people, streams chat and agent output, and isolates roo
     expect(commands.map(({ limit }) => limit)).toEqual(
       commands.map(() => ({ runtimeMode: "approval-required", interactionMode: "default" })),
     );
+    // A provider agent is sent what the room said before the mention.
+    await post(alice, "The invoice total looks wrong", "three");
+    const followUp = await post(bob, "@local check what Alice said", "three");
+    await readUntil(
+      (event) =>
+        event.type === "message" &&
+        event.message.replyToMessageId === followUp.id &&
+        event.message.bodyMarkdown === "Local reply",
+    );
+    const [firstTurn, secondTurn] = sent();
+    expect(firstTurn!.text).toContain("[Alice] Hello\n[Bob] Hi\n");
+    expect(firstTurn!.text).toContain("[Bot, agent] SDK reply");
+    expect(firstTurn!.text.endsWith("Bob asks you:\n@local run")).toBe(true);
+    expect(secondTurn!.text).toContain("[Local, agent] Local reply\n[Alice] The invoice total");
+    expect(secondTurn!.text).not.toContain("Started a T3 Code turn.");
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const agentPath = `${path}/agents/${decodeAgent(agentPayload).id}`;
     expect((await call(agentPath, "PATCH", bob, { enabled: false })).status).toBe(403);
@@ -533,6 +551,15 @@ it("connects two invited people, streams chat and agent output, and isolates roo
       });
     }
     expect(launches).toBe(1);
+    // A peer agent's one thread gets only what it has not seen, and a turn that never ran is sent again.
+    expect(peerPrompts[0]).toContain("[Alice] The invoice total looks wrong");
+    expect(peerPrompts[1]).toBe("Host asks you:\n@remote reply");
+    reachable = true;
+    const retried = await post(owner, "@remote again", "peer-retried");
+    await readUntil(
+      (event) => event.type === "message" && event.message.replyToMessageId === retried.id,
+    );
+    expect(peerPrompts[2]).toContain("[Host] @remote reply\n\nHost asks you:\n@remote again");
     expect((await call(`${path}/members/${memberId}`, "DELETE", owner)).status).toBe(204);
     expect((await call(path, "GET", alice)).status).toBe(403);
     vi.stubEnv("T3_ROOMS_GITHUB_CLIENT_ID", "fixture-id");
