@@ -87,8 +87,9 @@ export const makeRoomsPeerAgents = Effect.gen(function* () {
 
   const run = Effect.fn("RoomsPeerAgents.run")(function* (
     store: RoomsStore,
-    agent: RoomAgent & { systemPrompt: string | null },
+    agent: RoomAgent,
     message: RoomMessage,
+    prompt: string,
   ) {
     const { environmentId, remoteProjectId, providerInstanceId, runtimeModeCeiling } = agent;
     if (
@@ -142,9 +143,7 @@ export const makeRoomsPeerAgents = Effect.gen(function* () {
       OrchestratorMcpThreadSendResult,
       {
         threadId,
-        message: agent.systemPrompt
-          ? `${agent.systemPrompt}\n\n${message.bodyMarkdown}`
-          : message.bodyMarkdown,
+        message: prompt,
         mode: "queue",
         clientRequestId: `room:${message.id}:${agentId}`,
       },
