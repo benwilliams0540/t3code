@@ -81,11 +81,10 @@ export const makeRoomsFiles = Effect.gen(function* () {
     const selected = available.find(({ key }) => key === query.get("root"));
     if (!selected) return yield* Effect.fail(new RoomFileError("Unknown project root."));
     const root = yield* disk(async () => {
+      // The project folder may be reached through a symlink (macOS temp folders, a linked
+      // drive). Everything below works from its real path; links inside it stay rejected.
       const physical = await NodeFSP.realpath(selected.path);
-      if (
-        physical !== NodePath.resolve(selected.path) ||
-        physical.split(NodePath.sep).some((part) => part.toLowerCase() === ".git")
-      ) {
+      if (physical.split(NodePath.sep).some((part) => part.toLowerCase() === ".git")) {
         throw new RoomFileError("Unsupported project root.");
       }
       return physical;
