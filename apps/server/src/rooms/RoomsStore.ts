@@ -11,11 +11,13 @@ import type {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import { ensureRoomsSchema } from "./RoomsSchema.ts";
 
 // @effect-diagnostics-next-line globalDate:off - Synchronous timestamp helper used inside SQL templates across Rooms.
 export const now = () => new Date().toISOString();
 export const makeRoomsStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  yield* ensureRoomsSchema;
   const roomFields = sql.literal(
     "id, slug, name, description, project_id AS projectId, allow_member_files AS allowMemberFiles, visibility, created_at AS createdAt, archived_at AS archivedAt",
   );
