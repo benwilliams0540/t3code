@@ -73,11 +73,17 @@ export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(fu
     projectId: string | null,
   ) {
     const mentions = mentionedHandles(message.bodyMarkdown);
-    const agents = yield* store.dispatchAgents(message.roomId, member.userId);
-    const targets = agents.filter((agent) => mentions.has(agent.handle));
+    const agents = yield* store.dispatchAgents(message.roomId, member.id);
+    const targets = agents.filter(
+      (agent) =>
+        mentions.has(agent.handle) &&
+        (agent.ownerMemberId === null || agent.ownerMemberId === member.id) &&
+        (agent.sourceKind === "byok_openai" ||
+          (member.role === "owner" && agent.ownerMemberId === member.id)),
+    );
 
     yield* Effect.forEach(
-      targets.filter((agent) => member.role === "owner" || agent.allowMemberInvoke),
+      targets,
       (agent) =>
         Effect.gen(function* () {
           const append = (
@@ -94,9 +100,10 @@ export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(fu
                   replyToMessageId: message.id,
                   authorKind: "agent",
                   authorId: agent.id,
-                  authorNameSnapshot: agent.ownerUserId
-                    ? agent.displayName + " · Personal BYOK"
-                    : agent.displayName,
+                  authorNameSnapshot:
+                    agent.ownerMemberId && agent.sourceKind === "byok_openai"
+                      ? `${agent.displayName} · Personal BYOK`
+                      : agent.displayName,
                   bodyMarkdown,
                   linkedEnvironmentId: agent.environmentId,
                   linkedThreadId,

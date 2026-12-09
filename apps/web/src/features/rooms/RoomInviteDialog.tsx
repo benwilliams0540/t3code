@@ -1,20 +1,24 @@
-import { T, useGT } from "gt-react";
-import styles from "./rooms.module.css";
 import type { Room, RoomAgent, RoomMember, RoomPeerProvider } from "@t3tools/contracts";
-import { Copy, KeyRound, Bot, Users, X } from "lucide-react";
-import { useRoomQuery } from "./useRoomQuery";
+import { useGT } from "gt-react";
+import { Bot, Copy, KeyRound, Users, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
+
 import type { RoomClient } from "./api";
 import type { People } from "./Rooms";
+import styles from "./rooms.module.css";
+import { useRoomQuery } from "./useRoomQuery";
 
 type Provider = { id: string; displayName: string; models: Array<{ slug: string; name?: string }> };
+type AgentSource = "local_provider" | "peer_provider" | "byok_openai";
+
 type Props = {
   client: RoomClient;
   base: string;
   room: Room;
-  role: RoomMember["role"];
+  member: RoomMember;
   people: People;
   agents: RoomAgent[];
+  initialTab?: "people" | "agents";
   refresh: () => Promise<void>;
   close: () => void;
 };
@@ -23,63 +27,61 @@ export function RoomInviteDialog({
   client,
   base,
   room,
-  role,
+  member,
   people,
   agents,
+  initialTab,
   refresh,
   close,
 }: Props) {
   const gt = useGT();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [tab, setTab] = useState<"people" | "agents">("people");
+  const owner = member.role === "owner";
+  const canManage = owner || member.role === "admin";
+  const [tab, setTab] = useState<"people" | "agents">(
+    canManage ? (initialTab ?? "people") : "agents",
+  );
+  const [source, setSource] = useState<AgentSource>(
+    owner && room.projectId ? "local_provider" : "byok_openai",
+  );
   const [link, setLink] = useState("");
   const [revealed, setRevealed] = useState(false);
   const [openedAt] = useState(Date.now);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [providers, setProviders] = useState<Provider[]>();
   const [providerId, setProviderId] = useState("");
+  const [peerId, setPeerId] = useState("");
+  const [peerProviderId, setPeerProviderId] = useState("");
   const [preset, setPreset] = useState("openai");
-  const owner = role === "owner";
+
+  const providers = useRoomQuery<Provider[]>(
+    client,
+    owner && tab === "agents" ? base + "/providers" : null,
+  );
   const peers = useRoomQuery<Array<typeof RoomPeerProvider.Type>>(
     client,
     owner && tab === "agents" ? base + "/peer-providers" : null,
   );
-  const [peerId, setPeerId] = useState("");
-  const [peerProviderId, setPeerProviderId] = useState("");
+  const selected = providers.data?.find((entry) => entry.id === providerId) ?? providers.data?.[0];
   const peer =
     peers.data?.find((entry) => entry.environmentId === peerId) ??
     peers.data?.find((entry) => entry.status === "reachable");
   const peerProvider =
     peer?.providers.find((entry) => entry.id === peerProviderId) ?? peer?.providers[0];
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open the native modal when mounted.
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the external provider registry while its tab is open.
-  useEffect(() => {
-    if (tab !== "agents" || !owner) return;
-    let active = true;
-    void client
-      .json<Provider[]>(base + "/providers")
-      .then((items) => {
-        if (active) setProviders(items);
-      })
-      .catch((cause) => {
-        if (active) setError(cause.message);
-      });
-    return () => {
-      active = false;
-    };
-  }, [base, client, owner, tab]);
-  const selected = providers?.find((provider) => provider.id === providerId) ?? providers?.[0];
+
   const pending = people.invites.filter(
-    (invite) =>
-      !invite.revokedAt &&
-      (!invite.expiresAt || Date.parse(invite.expiresAt) > openedAt) &&
-      (invite.maxUses === null || invite.useCount < invite.maxUses),
+    (entry) =>
+      !entry.revokedAt &&
+      (!entry.expiresAt || Date.parse(entry.expiresAt) > openedAt) &&
+      (entry.maxUses === null || entry.useCount < entry.maxUses),
   );
+
   const mutate = async (action: () => Promise<unknown>) => {
     setBusy(true);
     setError("");
@@ -91,7 +93,8 @@ export function RoomInviteDialog({
     }
     setBusy(false);
   };
-  const invite = (event: FormEvent<HTMLFormElement>) => {
+
+  const createInvite = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const days = Number(data.get("expiry"));
@@ -106,49 +109,90 @@ export function RoomInviteDialog({
           ...(days && { expiresAt: new Date(Date.now() + days * 86400000).toISOString() }),
         },
       );
-      const address = new URL(
+      const url = new URL(
         created.path,
         created.origin ?? new URL(client.address("/"), location.origin),
       );
-      setLink(address.href);
+      setLink(url.href);
       setRevealed(false);
       setCopied(false);
     });
   };
-  const addAgent = (event: FormEvent<HTMLFormElement>, local: boolean) => {
+
+  const activeSource: AgentSource = owner ? source : "byok_openai";
+  const addAgent = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
-    const handle = String(fields.get("handle")).trim().toLowerCase();
-    void mutate(async () => {
-      await client.json(base + "/agents", "POST", {
-        handle,
-        displayName: local ? (selected?.displayName ?? selected?.id) : handle,
-        model: String(fields.get("model")).trim(),
-        ...(local
+    const handle = String(fields.get("handle") ?? "")
+      .trim()
+      .toLowerCase();
+    const model = String(fields.get("model") ?? "").trim();
+    if (activeSource === "local_provider" && !selected) return;
+    if (activeSource === "peer_provider" && (!peer || !peerProvider)) return;
+    const systemPrompt = String(fields.get("systemPrompt") ?? "").trim();
+    const payload =
+      activeSource === "local_provider"
+        ? {
+            sourceKind: "local_provider",
+            handle,
+            displayName: selected?.displayName ?? selected?.id ?? handle,
+            model,
+            providerInstanceId: selected?.id,
+            runtimeModeCeiling: fields.get("ceiling"),
+          }
+        : activeSource === "peer_provider"
           ? {
-              sourceKind: "local_provider",
-              providerInstanceId: selected?.id,
+              sourceKind: "peer_provider",
+              handle,
+              displayName: peerProvider?.displayName ?? handle,
+              model,
+              environmentId: peer?.environmentId,
+              remoteProjectId: fields.get("project"),
+              providerInstanceId: peerProvider?.id,
               runtimeModeCeiling: fields.get("ceiling"),
-              allowMemberInvoke: fields.has("allowMemberInvoke"),
             }
           : {
               sourceKind: "byok_openai",
+              handle,
+              displayName: handle,
+              model,
               apiKey: fields.get("apiKey"),
-              personal: fields.has("personal"),
-              allowMemberInvoke: fields.has("allowMemberInvoke"),
+              personal: canManage ? fields.has("personal") : true,
               ...(preset === "custom" ? { baseURL: fields.get("baseURL") } : { preset }),
-              systemPrompt: fields.get("systemPrompt"),
-            }),
-      });
+              ...(systemPrompt && { systemPrompt }),
+            };
+    void mutate(async () => {
+      await client.json(base + "/agents", "POST", payload);
       form.reset();
-      if (!local) setPreset("openai");
+      if (activeSource === "byok_openai") setPreset("openai");
     });
   };
 
+  const canSubmitAgent =
+    !busy &&
+    (activeSource === "local_provider"
+      ? Boolean(selected && room.projectId)
+      : activeSource === "peer_provider"
+        ? Boolean(peer?.projects.length && peerProvider?.models.length)
+        : true);
+  const canEditAgent = (agent: RoomAgent) =>
+    agent.ownerMemberId === member.id || (owner && !agent.ownerMemberId);
+  const roleOptions = [
+    ...(owner ? [["admin", gt`Admin`] as const] : []),
+    ["member", gt`Member`] as const,
+    ["viewer", gt`Viewer`] as const,
+  ];
+  const handlePlaceholder =
+    activeSource === "peer_provider"
+      ? "remote-codex"
+      : activeSource === "local_provider"
+        ? gt`codex`
+        : gt`research`;
+
   return (
     <dialog
-      className={styles["rooms"] + " " + styles["rooms-dialog"]}
+      className={`${styles["rooms"]} ${styles["rooms-dialog"]}`}
       ref={dialog}
       aria-labelledby="rooms-invite-title"
       onClose={close}
@@ -160,110 +204,82 @@ export function RoomInviteDialog({
         <header>
           <div>
             <h2 id="rooms-invite-title">
-              <T>Invite to</T> {room.name}
+              {canManage ? gt`Invite to ${room.name}` : gt`Agents in ${room.name}`}
             </h2>
             <p>
-              <T>Manage who can join this room.</T>
+              {canManage
+                ? gt`Manage people and agents in this room.`
+                : gt`Add and manage your personal AI agents.`}
             </p>
           </div>
-          <button aria-label={gt`Close invite`} onClick={close}>
+          <button aria-label={gt`Close dialog`} onClick={close}>
             <X size={19} />
           </button>
         </header>
-        <div className={styles["rooms-tabs"]} aria-label={gt`Invite options`}>
-          <button
-            aria-pressed={tab === "people"}
-            onClick={() => {
-              setTab("people");
-              setError("");
-            }}
-          >
-            <Users size={16} /> <T>People</T>
-          </button>
-          <button
-            aria-pressed={tab === "agents"}
-            onClick={() => {
-              setTab("agents");
-              setError("");
-            }}
-          >
-            <Bot size={16} /> <T>Agents</T>
-          </button>
-        </div>
+        {canManage && (
+          <div className={styles["rooms-tabs"]} aria-label={gt`Invite options`}>
+            <button
+              aria-pressed={tab === "people"}
+              onClick={() => {
+                setTab("people");
+                setError("");
+              }}
+            >
+              <Users size={16} /> {gt`People`}
+            </button>
+            <button
+              aria-pressed={tab === "agents"}
+              onClick={() => {
+                setTab("agents");
+                setError("");
+              }}
+            >
+              <Bot size={16} /> {gt`Agents`}
+            </button>
+          </div>
+        )}
         {error && (
           <p className={styles["rooms-error"]} role="alert">
             {error}
           </p>
         )}
-        {tab === "people" ? (
+        {tab === "people" && canManage ? (
           <>
-            {owner && room.projectId && (
-              <label className={styles["rooms-checkbox"]}>
-                <input
-                  type="checkbox"
-                  checked={room.allowMemberFiles}
-                  disabled={busy}
-                  onChange={(event) => {
-                    const allowMemberFiles = event.target.checked;
-                    void mutate(() => client.json(base, "PATCH", { allowMemberFiles }));
-                  }}
-                />
-                <T>Allow members to view files &amp; diffs</T>
-              </label>
-            )}
-            <form className={styles["rooms-invite-form"]} onSubmit={invite}>
-              <h3>
-                <T>Share an invite link</T>
-              </h3>
+            <form className={styles["rooms-form"]} onSubmit={createInvite}>
+              <h3>{gt`Share an invite link`}</h3>
               <div className={styles["rooms-fields"]}>
                 <label>
-                  <T>Role</T>
-                  <select name="role">
-                    <option value="member">
-                      <T>Member</T>
-                    </option>
-                    <option value="viewer">
-                      <T>Viewer</T>
-                    </option>
-                    {owner && (
-                      <option value="admin">
-                        <T>Admin</T>
+                  {gt`Role`}
+                  <select name="role" defaultValue="member">
+                    {roleOptions.map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
                       </option>
-                    )}
+                    ))}
                   </select>
                 </label>
                 <label>
-                  <T>Invite note (optional)</T>
+                  {gt`Invite note (optional)`}
                   <input name="label" maxLength={160} />
                 </label>
                 <label>
-                  <T>Uses</T>
+                  {gt`Uses`}
                   <select name="uses">
-                    <option value="single">
-                      <T>Single use</T>
-                    </option>
-                    <option value="multi">
-                      <T>Multiple uses</T>
-                    </option>
+                    <option value="single">{gt`Single use`}</option>
+                    <option value="multi">{gt`Multiple uses`}</option>
                   </select>
                 </label>
                 <label>
-                  <T>Expires</T>
+                  {gt`Expires`}
                   <select name="expiry">
-                    <option value="1">
-                      <T>24 hours</T>
-                    </option>
-                    <option value="7">
-                      <T>7 days</T>
-                    </option>
-                    <option value="0">
-                      <T>Never</T>
-                    </option>
+                    <option value="1">{gt`24 hours`}</option>
+                    <option value="7">{gt`7 days`}</option>
+                    <option value="0">{gt`Never`}</option>
                   </select>
                 </label>
               </div>
               <button className={styles["rooms-primary"]} disabled={busy}>
-                <T>Generate invite link</T>
+                {gt`Generate invite link`}
               </button>
             </form>
             {link && (
@@ -292,67 +308,55 @@ export function RoomInviteDialog({
               </div>
             )}
             <h3>
-              <T>Active members</T> <small>{people.members.length}</small>
+              {gt`Active members`} <small>{people.members.length}</small>
             </h3>
             <div className={styles["rooms-list"]}>
-              {people.members.map((member) => (
-                <div key={member.id}>
-                  <span className={styles["rooms-avatar"]}>{member.displayName.slice(0, 1)}</span>
-                  <strong>{member.displayName}</strong>
-                  {member.role !== "owner" && (owner || member.role !== "admin") ? (
-                    <select
-                      aria-label={gt`Role for ${member.displayName}`}
-                      disabled={busy}
-                      value={member.role}
-                      onChange={(event) => {
-                        const role = event.currentTarget.value;
-                        void mutate(() =>
-                          client.json(base + "/members/" + member.id, "PATCH", { role }),
-                        );
-                      }}
-                    >
-                      {owner && (
-                        <option value="admin">
-                          <T>Admin</T>
-                        </option>
-                      )}
-                      <option value="member">
-                        <T>Member</T>
-                      </option>
-                      <option value="viewer">
-                        <T>Viewer</T>
-                      </option>
-                    </select>
+              {people.members.map((entry) => (
+                <div key={entry.id}>
+                  <span className={styles["rooms-avatar"]}>{entry.displayName.slice(0, 1)}</span>
+                  <strong>{entry.displayName}</strong>
+                  {entry.role !== "owner" && (owner || entry.role !== "admin") ? (
+                    <span className={styles["rooms-actions"]}>
+                      <select
+                        aria-label={gt`Role for ${entry.displayName}`}
+                        disabled={busy}
+                        value={entry.role}
+                        onChange={(event) => {
+                          const role = event.currentTarget.value;
+                          void mutate(() =>
+                            client.json(base + "/members/" + entry.id, "PATCH", { role }),
+                          );
+                        }}
+                      >
+                        {roleOptions.map(([value, label]) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          void mutate(() => client.json(base + "/members/" + entry.id, "DELETE"))
+                        }
+                      >
+                        {gt`Revoke`}
+                      </button>
+                    </span>
                   ) : (
-                    <span className={styles["rooms-badge"]}>{member.role}</span>
-                  )}
-                  {member.role !== "owner" && (owner || member.role !== "admin") && (
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        void mutate(() => client.json(base + "/members/" + member.id, "DELETE"))
-                      }
-                    >
-                      <T>Revoke</T>
-                    </button>
+                    <span className={styles["rooms-badge"]}>{entry.role}</span>
                   )}
                 </div>
               ))}
             </div>
             <h3>
-              <T>Pending invites</T> <small>{pending.length}</small>
+              {gt`Pending invites`} <small>{pending.length}</small>
             </h3>
             <div className={styles["rooms-list"]}>
-              {pending.length === 0 && (
-                <p>
-                  <T>No pending invites.</T>
-                </p>
-              )}
+              {pending.length === 0 && <p>{gt`No pending invites.`}</p>}
               {pending.map((entry) => (
                 <div key={entry.id}>
-                  <strong>
-                    {entry.role} <T>invite</T> {entry.label}
-                  </strong>
+                  <strong>{gt`${entry.role} invite ${entry.label ?? ""}`}</strong>
                   <span>
                     {entry.maxUses ? `${entry.useCount}/${entry.maxUses} used` : gt`Multiple uses`}
                   </span>
@@ -371,7 +375,7 @@ export function RoomInviteDialog({
                         })
                       }
                     >
-                      <T>Revoke</T>
+                      {gt`Revoke`}
                     </button>
                   )}
                 </div>
@@ -380,148 +384,51 @@ export function RoomInviteDialog({
           </>
         ) : (
           <>
-            <div className={styles["rooms-agent-forms"]}>
-              {owner && (
-                <>
-                  <form
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      const form = event.currentTarget;
-                      const fields = new FormData(form);
-                      if (!peer || !peerProvider) return;
-                      void mutate(async () => {
-                        await client.json(base + "/agents", "POST", {
-                          sourceKind: "peer_provider",
-                          environmentId: peer.environmentId,
-                          remoteProjectId: fields.get("project"),
-                          providerInstanceId: peerProvider.id,
-                          displayName: peerProvider.displayName,
-                          model: fields.get("model"),
-                          handle: fields.get("handle"),
-                          runtimeModeCeiling: fields.get("ceiling"),
-                          allowMemberInvoke: fields.has("allowMemberInvoke"),
-                        });
-                        form.reset();
-                      });
-                    }}
-                  >
-                    <h3>
-                      <Bot size={16} /> <T>Linked Machine (Peer)</T>
-                    </h3>
-                    <label>
-                      <T>Machine</T>
-                      <select
-                        value={peer?.environmentId ?? ""}
-                        onChange={(event) => {
-                          setPeerId(event.target.value);
-                          setPeerProviderId("");
-                        }}
-                      >
-                        {!peer && (
-                          <option value="">
-                            <T>No reachable linked machine</T>
-                          </option>
-                        )}
-                        {peers.data?.map((entry) => (
-                          <option
-                            key={entry.environmentId}
-                            value={entry.environmentId}
-                            disabled={entry.status !== "reachable"}
-                          >
-                            {entry.label}
-                            {entry.status === "reachable" ? "" : ` · ${entry.status}`}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {peers.error && <p role="alert">{peers.error.message}</p>}
-                    <label>
-                      <T>Remote project</T>
-                      <select key={peer?.environmentId} name="project" required>
-                        {peer?.projects.map((project) => (
-                          <option key={project.id} value={project.id}>
-                            {project.title}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      <T>Provider</T>
-                      <select
-                        value={peerProvider?.id ?? ""}
-                        onChange={(event) => setPeerProviderId(event.target.value)}
-                      >
-                        {peer?.providers.map((provider) => (
-                          <option key={provider.id} value={provider.id}>
-                            {provider.displayName}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      <T>Model</T>
-                      <select
-                        key={peer?.environmentId + ":" + peerProvider?.id}
-                        name="model"
-                        required
-                      >
-                        {peerProvider?.models.map((model) => (
-                          <option key={model.id} value={model.id}>
-                            {model.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      <T>@handle</T>
-                      <input
-                        name="handle"
-                        placeholder="remote-codex"
-                        pattern="[a-z0-9][a-z0-9\-]{0,63}"
-                        required
-                      />
-                    </label>
-                    <label>
-                      <T>Runtime ceiling</T>
-                      <select name="ceiling">
-                        <option value="approval_required">
-                          <T>Approval required</T>
-                        </option>
-                        <option value="auto_accept_edits">
-                          <T>Auto-accept edits</T>
-                        </option>
-                        <option value="auto">
-                          <T>Auto</T>
-                        </option>
-                      </select>
-                    </label>
-                    <label className={styles["rooms-checkbox"]}>
-                      <input type="checkbox" name="allowMemberInvoke" />{" "}
-                      <T>Allow member mentions</T>
-                    </label>
-                    <button
-                      className={styles["rooms-primary"]}
-                      disabled={busy || !peer?.projects.length || !peerProvider?.models.length}
+            <form className={styles["rooms-form"]} onSubmit={addAgent}>
+              <h3>
+                {activeSource === "byok_openai" ? <KeyRound size={16} /> : <Bot size={16} />}{" "}
+                {gt`Add an agent`}
+              </h3>
+              <div className={styles["rooms-fields"]}>
+                {owner && (
+                  <label>
+                    {gt`Source`}
+                    <select
+                      value={source}
+                      onChange={(event) => {
+                        setSource(event.target.value as AgentSource);
+                        setError("");
+                      }}
                     >
-                      <T>Add linked agent</T>
-                    </button>
-                  </form>
-                  <form onSubmit={(event) => addAgent(event, true)}>
-                    <h3>
-                      <Bot size={16} /> <T>Local T3 Providers</T>
-                    </h3>
+                      <option value="local_provider">{gt`Local T3 provider`}</option>
+                      <option value="peer_provider">{gt`Linked machine`}</option>
+                      <option value="byok_openai">{gt`API key (BYOK)`}</option>
+                    </select>
+                  </label>
+                )}
+                <label>
+                  {gt`@handle`}
+                  <input
+                    name="handle"
+                    placeholder={handlePlaceholder}
+                    pattern="[a-z0-9][a-z0-9\-]{0,63}"
+                    required
+                  />
+                </label>
+                {activeSource === "local_provider" && (
+                  <>
                     <label>
-                      <T>Provider</T>
+                      {gt`Provider`}
                       <select
                         value={selected?.id ?? ""}
                         onChange={(event) => setProviderId(event.target.value)}
                       >
                         {!selected && (
                           <option value="">
-                            {providers ? gt`No signed-in providers` : gt`Loading providers…`}
+                            {providers.data ? gt`No signed-in providers` : gt`Loading providers…`}
                           </option>
                         )}
-                        {providers?.map((provider) => (
+                        {providers.data?.map((provider) => (
                           <option key={provider.id} value={provider.id}>
                             {provider.displayName ?? provider.id}
                           </option>
@@ -529,7 +436,7 @@ export function RoomInviteDialog({
                       </select>
                     </label>
                     <label>
-                      <T>Model</T>
+                      {gt`Model`}
                       <input
                         key={selected?.id}
                         name="model"
@@ -546,172 +453,202 @@ export function RoomInviteDialog({
                         </option>
                       ))}
                     </datalist>
+                  </>
+                )}
+                {activeSource === "peer_provider" && (
+                  <>
                     <label>
-                      <T>@handle</T>
+                      {gt`Machine`}
+                      <select
+                        value={peer?.environmentId ?? ""}
+                        onChange={(event) => {
+                          setPeerId(event.target.value);
+                          setPeerProviderId("");
+                        }}
+                      >
+                        {!peer && <option value="">{gt`No reachable linked machine`}</option>}
+                        {peers.data?.map((entry) => (
+                          <option
+                            key={entry.environmentId}
+                            value={entry.environmentId}
+                            disabled={entry.status !== "reachable"}
+                          >
+                            {entry.label}
+                            {entry.status === "reachable" ? "" : ` · ${entry.status}`}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      {gt`Remote project`}
+                      <select key={peer?.environmentId} name="project" required>
+                        {peer?.projects.map((project) => (
+                          <option key={project.id} value={project.id}>
+                            {project.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      {gt`Provider`}
+                      <select
+                        value={peerProvider?.id ?? ""}
+                        onChange={(event) => setPeerProviderId(event.target.value)}
+                      >
+                        {peer?.providers.map((provider) => (
+                          <option key={provider.id} value={provider.id}>
+                            {provider.displayName}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      {gt`Model`}
+                      <select
+                        key={`${peer?.environmentId}:${peerProvider?.id}`}
+                        name="model"
+                        required
+                      >
+                        {peerProvider?.models.map((model) => (
+                          <option key={model.id} value={model.id}>
+                            {model.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </>
+                )}
+                {activeSource !== "byok_openai" ? (
+                  <label>
+                    {gt`Runtime ceiling`}
+                    <select name="ceiling">
+                      <option value="approval_required">{gt`Approval required`}</option>
+                      <option value="auto_accept_edits">{gt`Auto-accept edits`}</option>
+                      <option value="auto">{gt`Auto`}</option>
+                    </select>
+                  </label>
+                ) : (
+                  <>
+                    <label>
+                      {gt`Preset`}
+                      <select value={preset} onChange={(event) => setPreset(event.target.value)}>
+                        <option value="openai">{gt`OpenAI`}</option>
+                        <option value="openrouter">{gt`OpenRouter`}</option>
+                        <option value="custom">{gt`Custom URL`}</option>
+                      </select>
+                    </label>
+                    {preset === "custom" && (
+                      <label>
+                        {gt`Base URL`}
+                        <input
+                          name="baseURL"
+                          type="url"
+                          placeholder={gt`https://api.example.com/v1`}
+                          required
+                        />
+                      </label>
+                    )}
+                    <label>
+                      {gt`API key`}
                       <input
-                        name="handle"
-                        placeholder={gt`codex`}
-                        pattern="[a-z0-9][a-z0-9\-]{0,63}"
+                        name="apiKey"
+                        type="password"
+                        placeholder={gt`Paste your API key`}
+                        autoComplete="new-password"
+                        maxLength={4096}
                         required
                       />
                     </label>
                     <label>
-                      <T>Runtime ceiling</T>
-                      <select name="ceiling">
-                        <option value="approval_required">
-                          <T>Approval required</T>
-                        </option>
-                        <option value="auto_accept_edits">
-                          <T>Auto-accept edits</T>
-                        </option>
-                        <option value="auto">
-                          <T>Auto</T>
-                        </option>
-                      </select>
+                      {gt`Model`}
+                      <input name="model" placeholder={gt`gpt-5`} required />
                     </label>
-                    <label className={styles["rooms-checkbox"]}>
-                      <input type="checkbox" name="allowMemberInvoke" />{" "}
-                      <T>Allow member mentions</T>
-                    </label>
-                    {!room.projectId && (
-                      <p>
-                        <T>This room needs a project to add T3 providers.</T>
-                      </p>
-                    )}
-                    <button
-                      className={styles["rooms-primary"]}
-                      disabled={busy || !selected || !room.projectId}
-                    >
-                      <T>Add T3 provider</T>
-                    </button>
-                  </form>
-                </>
+                  </>
+                )}
+              </div>
+              {activeSource === "local_provider" && providers.error && (
+                <p role="alert">{providers.error.message}</p>
               )}
-              <form onSubmit={(event) => addAgent(event, false)}>
-                <h3>
-                  <KeyRound size={16} /> <T>Bring an API Key</T>{" "}
-                  <small>
-                    <T>OpenAI SDK</T>
-                  </small>
-                </h3>
-                <label>
-                  <T>Preset</T>
-                  <select value={preset} onChange={(event) => setPreset(event.target.value)}>
-                    <option value="openai">
-                      <T>OpenAI</T>
-                    </option>
-                    <option value="openrouter">
-                      <T>OpenRouter</T>
-                    </option>
-                    <option value="custom">
-                      <T>Custom URL</T>
-                    </option>
-                  </select>
-                </label>
-                {preset === "custom" && (
+              {activeSource === "peer_provider" && peers.error && (
+                <p role="alert">{peers.error.message}</p>
+              )}
+              {activeSource === "local_provider" && !room.projectId && (
+                <p>{gt`This room needs a project to add T3 providers.`}</p>
+              )}
+              {activeSource === "byok_openai" && (
+                <>
                   <label>
-                    <T>Base URL</T>
-                    <input
-                      name="baseURL"
-                      type="url"
-                      placeholder={gt`https://api.example.com/v1`}
-                      required
+                    {gt`Persona prompt (optional)`}
+                    <textarea
+                      name="systemPrompt"
+                      rows={2}
+                      placeholder={gt`How should this agent help?`}
                     />
                   </label>
-                )}
-                <label>
-                  <T>API key</T>
-                  <input
-                    name="apiKey"
-                    type="password"
-                    placeholder={gt`Paste your API key`}
-                    autoComplete="new-password"
-                    maxLength={4096}
-                    required
-                  />
-                </label>
-                <label>
-                  <T>Model</T>
-                  <input name="model" placeholder={gt`gpt-5`} required />
-                </label>
-                <label>
-                  <T>@handle</T>
-                  <input
-                    name="handle"
-                    placeholder={gt`research`}
-                    pattern="[a-z0-9][a-z0-9\-]{0,63}"
-                    required
-                  />
-                </label>
-                <label>
-                  <T>Persona prompt</T>{" "}
-                  <small>
-                    <T>Optional</T>
-                  </small>
-                  <textarea
-                    name="systemPrompt"
-                    rows={2}
-                    placeholder={gt`How should this agent help?`}
-                  />
-                </label>
-                <label className={styles["rooms-checkbox"]}>
-                  <input type="checkbox" name="allowMemberInvoke" defaultChecked />{" "}
-                  <T>Allow member mentions</T>
-                </label>
-                <label className={styles["rooms-checkbox"]}>
-                  <input type="checkbox" name="personal" />
-                  <T>Personal BYOK</T>
-                </label>
-                <button className={styles["rooms-primary"]} disabled={busy}>
-                  <T>Add API agent</T>
-                </button>
-              </form>
-            </div>
+                  {canManage && (
+                    <label className={styles["rooms-checkbox"]}>
+                      <input type="checkbox" name="personal" />
+                      {gt`Personal only`}
+                    </label>
+                  )}
+                </>
+              )}
+              <button className={styles["rooms-primary"]} disabled={!canSubmitAgent}>
+                {gt`Add agent`}
+              </button>
+            </form>
             <h3>
-              <T>Room agents</T> <small>{agents.length}</small>
+              {gt`Room agents`} <small>{agents.length}</small>
             </h3>
             <div className={styles["rooms-list"]}>
-              {agents.length === 0 && (
-                <p>
-                  <T>No agents in this room.</T>
-                </p>
-              )}
+              {agents.length === 0 && <p>{gt`No agents in this room.`}</p>}
               {agents.map((agent) => (
                 <div key={agent.id}>
-                  <span className={styles["rooms-avatar"] + " " + styles["rooms-agent-avatar"]}>
+                  <span className={`${styles["rooms-avatar"]} ${styles["rooms-agent-avatar"]}`}>
                     <Bot size={16} />
                   </span>
                   <strong>@{agent.handle}</strong>
                   <span>
                     {agent.model}
                     {agent.environmentId && (
-                      <span className={styles["rooms-badge"]}>
-                        {peers.data?.find((entry) => entry.environmentId === agent.environmentId)
-                          ?.label ?? agent.environmentId}
-                      </span>
+                      <>
+                        {" "}
+                        <span className={styles["rooms-badge"]}>
+                          {peers.data?.find((entry) => entry.environmentId === agent.environmentId)
+                            ?.label ?? agent.environmentId}
+                        </span>
+                      </>
                     )}
                   </span>
                   <span className={styles["rooms-badge"]}>
                     {agent.disabledAt ? gt`Disabled` : gt`Enabled`}
                   </span>
-                  {agent.ownerUserId && (
-                    <span className={styles["rooms-badge"]}>
-                      <T>Personal BYOK</T>
-                    </span>
+                  {agent.ownerMemberId && agent.sourceKind === "byok_openai" && (
+                    <span className={styles["rooms-badge"]}>{gt`Personal BYOK`}</span>
                   )}
-                  {owner && (
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        void mutate(() =>
-                          client.json(base + "/agents/" + agent.id, "PATCH", {
-                            enabled: Boolean(agent.disabledAt),
-                          }),
-                        )
-                      }
-                    >
-                      {agent.disabledAt ? gt`Enable` : gt`Disable`}
-                    </button>
+                  {canEditAgent(agent) && (
+                    <span className={styles["rooms-actions"]}>
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          void mutate(() =>
+                            client.json(base + "/agents/" + agent.id, "PATCH", {
+                              enabled: Boolean(agent.disabledAt),
+                            }),
+                          )
+                        }
+                      >
+                        {agent.disabledAt ? gt`Enable` : gt`Disable`}
+                      </button>
+                      <button
+                        disabled={busy}
+                        onClick={() =>
+                          void mutate(() => client.json(base + "/agents/" + agent.id, "DELETE"))
+                        }
+                      >
+                        {gt`Remove`}
+                      </button>
+                    </span>
                   )}
                 </div>
               ))}

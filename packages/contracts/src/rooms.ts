@@ -24,12 +24,10 @@ export const Room = S.Struct({
   name: text,
   description: S.String,
   projectId: S.NullOr(text),
-  allowMemberFiles: S.Boolean,
   visibility: S.Literals(["invite_only", "link"]),
   createdAt: text,
   archivedAt: S.NullOr(text),
 });
-export const RoomSettingsUpdate = S.Struct({ allowMemberFiles: S.Boolean });
 export const RoomChannelCreate = S.Struct({
   slug,
   name: text,
@@ -48,7 +46,6 @@ export const RoomChannel = S.Struct({
   archivedAt: S.NullOr(text),
 });
 export const RoomMember = S.Struct({
-  userId: S.optional(S.NullOr(text)),
   id: text,
   roomId: text,
   displayName: text,
@@ -82,7 +79,6 @@ const agentFields = {
   displayName: text,
   model: text,
   runtimeModeCeiling: S.optional(RoomRuntimeMode),
-  allowMemberInvoke: S.optional(S.Boolean),
   systemPrompt: S.optional(S.String),
 };
 export const RoomAgentCreate = S.Union([
@@ -104,9 +100,9 @@ export const RoomAgentCreate = S.Union([
   }),
 ]);
 export const RoomAgent = S.Struct({
-  ownerUserId: S.optional(S.NullOr(text)),
   id: text,
   roomId: text,
+  ownerMemberId: S.NullOr(text),
   handle: slug,
   displayName: text,
   model: text,
@@ -115,7 +111,6 @@ export const RoomAgent = S.Struct({
   environmentId: S.NullOr(text),
   remoteProjectId: S.NullOr(text),
   runtimeModeCeiling: RoomRuntimeMode,
-  allowMemberInvoke: S.Boolean,
   disabledAt: S.optional(S.NullOr(text)),
 });
 export const RoomMessageCreate = S.Struct({
@@ -180,22 +175,4 @@ export const RoomPeerProvider = S.Struct({
       models: S.Array(S.Struct({ id: text, label: S.String })),
     }),
   ),
-});
-export const RoomFileRoot = S.Struct({ key: text, name: S.String });
-export const RoomFileList = S.Struct({
-  entries: S.Array(
-    S.Struct({
-      name: S.String,
-      path: S.String,
-      kind: S.Literals(["directory", "file"]),
-    }),
-  ),
-  nextCursor: S.NullOr(seq),
-});
-export const RoomFileRead = S.Struct({ text: S.String, truncated: S.Boolean });
-export const RoomFileGit = S.Struct({
-  entries: S.Array(S.Struct({ path: S.String, status: S.String })),
-  staged: S.String,
-  unstaged: S.String,
-  truncated: S.Boolean,
 });

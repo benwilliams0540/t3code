@@ -19,10 +19,10 @@ export const makeRoomsStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* ensureRoomsSchema;
   const roomFields = sql.literal(
-    "id, slug, name, description, project_id AS projectId, allow_member_files AS allowMemberFiles, visibility, created_at AS createdAt, archived_at AS archivedAt",
+    "id, slug, name, description, project_id AS projectId, visibility, created_at AS createdAt, archived_at AS archivedAt",
   );
   const memberFields = sql.literal(
-    "id, room_id AS roomId,user_id AS userId, display_name AS displayName, role, joined_at AS joinedAt, revoked_at AS revokedAt",
+    "id, room_id AS roomId, display_name AS displayName, role, joined_at AS joinedAt, revoked_at AS revokedAt",
   );
   const inviteFields = sql.literal(
     "id, room_id AS roomId, role, label, max_uses AS maxUses, use_count AS useCount, expires_at AS expiresAt, revoked_at AS revokedAt",
@@ -34,36 +34,17 @@ export const makeRoomsStore = Effect.gen(function* () {
     "id, room_id AS roomId, channel_id AS channelId, seq, reply_to_message_id AS replyToMessageId, author_kind AS authorKind, author_id AS authorId, author_name_snapshot AS authorNameSnapshot, body_markdown AS bodyMarkdown, linked_environment_id AS linkedEnvironmentId, linked_thread_id AS linkedThreadId, linked_run_id AS linkedRunId, created_at AS createdAt",
   );
   const agentFields = sql.literal(
-    "id, room_id AS roomId,owner_user_id AS ownerUserId, handle, display_name AS displayName, model, source_kind AS sourceKind, environment_id AS environmentId, remote_project_id AS remoteProjectId, provider_instance_id AS providerInstanceId, runtime_mode_ceiling AS runtimeModeCeiling, allow_member_invoke AS allowMemberInvoke",
+    "id, room_id AS roomId, owner_member_id AS ownerMemberId, handle, display_name AS displayName, model, source_kind AS sourceKind, environment_id AS environmentId, remote_project_id AS remoteProjectId, provider_instance_id AS providerInstanceId, runtime_mode_ceiling AS runtimeModeCeiling",
   );
-  type AgentRow = Omit<RoomAgent, "allowMemberInvoke"> & { allowMemberInvoke: number };
-  const agentFromRow = <A extends AgentRow>({ allowMemberInvoke, ...fields }: A) => ({
-    ...fields,
-    allowMemberInvoke: allowMemberInvoke === 1,
-  });
-
-  type RoomRow = Omit<Room, "allowMemberFiles"> & { allowMemberFiles: number };
-  const roomFromRow = <A extends RoomRow>({ allowMemberFiles, ...fields }: A) => ({
-    ...fields,
-    allowMemberFiles: allowMemberFiles === 1,
-  });
 
   return {
     sql,
     room: (id: string) =>
-      sql<RoomRow & { ownerSubject: string }>`
-      SELECT ${roomFields}, owner_subject AS ownerSubject FROM rooms WHERE id = ${id} AND archived_at IS NULL`.pipe(
-        Effect.map((rows) => rows.map(roomFromRow)),
-      ),
+      sql<Room & { ownerSubject: string }>`
+      SELECT ${roomFields}, owner_subject AS ownerSubject FROM rooms WHERE id = ${id} AND archived_at IS NULL`,
     listRooms: (subject: string) =>
-      sql<RoomRow>`
-      SELECT ${roomFields} FROM rooms WHERE owner_subject = ${subject} AND archived_at IS NULL ORDER BY created_at`.pipe(
-        Effect.map((rows) => rows.map(roomFromRow)),
-      ),
-    listMemberships: (userId: string) =>
-      sql<RoomRow>`SELECT ${roomFields} FROM rooms WHERE archived_at IS NULL AND id IN (SELECT room_id FROM room_members WHERE user_id=${userId} AND revoked_at IS NULL) ORDER BY name`.pipe(
-        Effect.map((rows) => rows.map(roomFromRow)),
-      ),
+      sql<Room>`
+      SELECT ${roomFields} FROM rooms WHERE owner_subject = ${subject} AND archived_at IS NULL ORDER BY created_at`,
     members: (roomId: string) => sql<RoomMember>`
       SELECT ${memberFields} FROM room_members WHERE room_id = ${roomId} AND revoked_at IS NULL ORDER BY joined_at`,
     memberSession: (roomId: string, hash: string) => sql<RoomMember>`
@@ -75,23 +56,27 @@ export const makeRoomsStore = Effect.gen(function* () {
       SELECT ${channelFields} FROM room_channels WHERE room_id = ${roomId} AND archived_at IS NULL ORDER BY position`,
     channel: (roomId: string, id: string) => sql<RoomChannel>`
       SELECT ${channelFields} FROM room_channels WHERE room_id = ${roomId} AND id = ${id} AND archived_at IS NULL`,
-    agents: (roomId: string, includeDisabled = false, userId: string | null = null) =>
-      sql<AgentRow>`
-      SELECT ${agentFields}, disabled_at AS disabledAt FROM room_agents WHERE room_id = ${roomId} AND (owner_user_id IS NULL OR owner_user_id=${userId}) AND (${includeDisabled ? 1 : 0} = 1 OR owner_user_id=${userId} OR disabled_at IS NULL) ORDER BY handle`.pipe(
-        Effect.map((rows) => rows.map(agentFromRow)),
-      ),
-    dispatchAgents: (roomId: string, userId: string | null = null) =>
+    agents: (roomId: string, includeDisabled = false, memberId: string | null = null) =>
+      sql<RoomAgent>`
+      SELECT ${agentFields}, disabled_at AS disabledAt
+      FROM room_agents
+      WHERE room_id = ${roomId}
+        AND (owner_member_id IS NULL OR owner_member_id = ${memberId})
+        AND (${includeDisabled ? 1 : 0} = 1 OR owner_member_id = ${memberId} OR disabled_at IS NULL)
+      ORDER BY handle`,
+    dispatchAgents: (roomId: string, memberId: string) =>
       sql<
-        AgentRow & {
+        RoomAgent & {
           secretReference: string | null;
           baseURL: string | null;
           systemPrompt: string | null;
         }
       >`
       SELECT ${agentFields}, secret_reference AS secretReference, base_url AS baseURL, system_prompt AS systemPrompt
-      FROM room_agents WHERE room_id = ${roomId} AND (owner_user_id IS NULL OR owner_user_id=${userId}) AND disabled_at IS NULL`.pipe(
-        Effect.map((rows) => rows.map(agentFromRow)),
-      ),
+      FROM room_agents
+      WHERE room_id = ${roomId}
+        AND (owner_member_id IS NULL OR owner_member_id = ${memberId})
+        AND disabled_at IS NULL`,
     messages: (roomId: string, channelId: string, after: number) => sql<RoomMessage>`
       SELECT ${messageFields} FROM room_messages
       WHERE room_id = ${roomId} AND channel_id = ${channelId} AND seq > ${after} ORDER BY seq LIMIT 200`,

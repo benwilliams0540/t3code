@@ -25,7 +25,6 @@ import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.t
 import { makeRoomsAgentDispatcher } from "./RoomsAgentDispatcher.ts";
 import { hashToken, makeRoomPrincipalResolver } from "./RoomsAuth.ts";
 import { makeRoomsPeerAgents } from "./RoomsPeerAgents.ts";
-import { makeRoomsFiles } from "./RoomsFiles.ts";
 import { makeRoomsStore, now } from "./RoomsStore.ts";
 
 export class RoomError extends Schema.TaggedError<RoomError>()("RoomError", {
@@ -42,7 +41,6 @@ const make = Effect.gen(function* () {
   const events = yield* PubSub.sliding<RoomStreamEvent>(256);
   const publish = (event: RoomStreamEvent) => PubSub.publish(events, event).pipe(Effect.asVoid);
   const peers = yield* makeRoomsPeerAgents;
-  const files = yield* makeRoomsFiles;
   const dispatch = yield* makeRoomsAgentDispatcher(store, publish, peers);
   const { sql } = store;
 
@@ -70,13 +68,13 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const id = NodeCrypto.randomUUID();
         const [created] =
-          yield* sql`INSERT INTO rooms (id, slug, name, description, owner_subject, project_id, allow_member_files, created_at)
-        VALUES (${id}, ${input.slug}, ${input.name}, ${input.description ?? ""}, ${subject}, ${input.projectId ?? null}, 1, ${now()})
+          yield* sql`INSERT INTO rooms (id, slug, name, description, owner_subject, project_id, created_at)
+        VALUES (${id}, ${input.slug}, ${input.name}, ${input.description ?? ""}, ${subject}, ${input.projectId ?? null}, ${now()})
         ON CONFLICT(slug) DO NOTHING RETURNING id`;
-        if (!created) return yield* newRoomError(409, "Room slug already exists.");
-        yield* sql`INSERT OR IGNORE INTO room_users(id,host_subject,display_name,created_at) VALUES(${NodeCrypto.randomUUID()},${subject},'Host',${now()})`;
-        yield* sql`INSERT INTO room_members (id, room_id, display_name, role, joined_at,user_id)
-        VALUES (${NodeCrypto.randomUUID()}, ${id}, 'Host', 'owner', ${now()},(SELECT id FROM room_users WHERE host_subject=${subject}))`;
+        if (!created)
+          return yield* new RoomError({ status: 409, message: "Room slug already exists." });
+        yield* sql`INSERT INTO room_members (id, room_id, display_name, role, joined_at)
+        VALUES (${NodeCrypto.randomUUID()}, ${id}, 'Host', 'owner', ${now()})`;
         yield* sql`INSERT INTO room_channels (id, room_id, slug, name, topic, position, created_at)
         VALUES (${NodeCrypto.randomUUID()}, ${id}, 'general', 'general', '', 0, ${now()})`;
         const [room] = yield* store.room(id);
@@ -92,7 +90,7 @@ const make = Effect.gen(function* () {
       input.defaultAgentId &&
       !(yield* store.agents(roomId)).some((agent) => agent.id === input.defaultAgentId)
     ) {
-      return yield* newRoomError(400, "Default agent is unavailable.");
+      return yield* new RoomError({ status: 400, message: "Default agent is unavailable." });
     }
     const id = NodeCrypto.randomUUID();
     const [created] =
@@ -100,7 +98,8 @@ const make = Effect.gen(function* () {
       SELECT ${id}, ${roomId}, ${input.slug}, ${input.name}, ${input.topic ?? ""}, ${input.defaultAgentId ?? null},
         COALESCE(MAX(position), -1) + 1, ${now()} FROM room_channels WHERE room_id = ${roomId}
       ON CONFLICT(room_id, slug) DO NOTHING RETURNING id`;
-    if (!created) return yield* newRoomError(409, "Channel slug already exists.");
+    if (!created)
+      return yield* new RoomError({ status: 409, message: "Channel slug already exists." });
     return (yield* store.channel(roomId, id))[0]!;
   });
 
@@ -113,7 +112,7 @@ const make = Effect.gen(function* () {
       timestamp !== null &&
       (!Number.isFinite(timestamp) || timestamp <= (yield* Clock.currentTimeMillis))
     ) {
-      return yield* newRoomError(400, "Invite expiry must be in the future.");
+      return yield* new RoomError({ status: 400, message: "Invite expiry must be in the future." });
     }
     const token = yield* auth.issue("invite");
     const id = NodeCrypto.randomUUID();
@@ -123,12 +122,9 @@ const make = Effect.gen(function* () {
     return { id, token };
   });
 
-  const redeem = Effect.fn("redeemRoomInvite")(function* (
-    input: typeof RoomRedeem.Type,
-    userId: string | null = null,
-  ) {
+  const redeem = Effect.fn("redeemRoomInvite")(function* (input: typeof RoomRedeem.Type) {
     if (!(yield* auth.verify("invite", input.token)))
-      return yield* newRoomError(403, "Invite is unavailable.");
+      return yield* new RoomError({ status: 403, message: "Invite is unavailable." });
     const token = yield* auth.issue("session");
     return yield* sql.withTransaction(
       Effect.gen(function* () {
@@ -139,10 +135,11 @@ const make = Effect.gen(function* () {
           AND (expires_at IS NULL OR expires_at > ${now()})
           AND room_id IN (SELECT id FROM rooms WHERE archived_at IS NULL)
         RETURNING room_id AS roomId, role, created_by AS createdBy`;
-        if (!invite) return yield* newRoomError(403, "Invite is unavailable.");
+        if (!invite)
+          return yield* new RoomError({ status: 403, message: "Invite is unavailable." });
         const id = NodeCrypto.randomUUID();
-        yield* sql`INSERT INTO room_members (id, room_id, display_name, role, session_token_hash, invited_by, joined_at,user_id)
-        VALUES (${id}, ${invite.roomId}, ${input.displayName}, ${invite.role}, ${userId ? null : hashToken(token)}, ${invite.createdBy}, ${now()},${userId})`;
+        yield* sql`INSERT INTO room_members (id, room_id, display_name, role, session_token_hash, invited_by, joined_at)
+        VALUES (${id}, ${invite.roomId}, ${input.displayName}, ${invite.role}, ${hashToken(token)}, ${invite.createdBy}, ${now()})`;
         return { roomId: invite.roomId, memberId: id, token };
       }),
     );
@@ -153,23 +150,28 @@ const make = Effect.gen(function* () {
     projectId: string | null,
     input: typeof RoomAgentCreate.Type,
   ) {
+    if (member.role === "viewer") {
+      return yield* new RoomError({ status: 403, message: "Agent access denied." });
+    }
+    if (input.sourceKind !== "byok_openai" && member.role !== "owner") {
+      return yield* new RoomError({
+        status: 403,
+        message: "Only the room host can add provider agents.",
+      });
+    }
+    if (input.sourceKind === "byok_openai" && member.role !== "owner" && input.baseURL) {
+      return yield* new RoomError({
+        status: 403,
+        message: "Custom API base URLs require host access.",
+      });
+    }
+    const ownerMemberId =
+      input.sourceKind !== "byok_openai"
+        ? member.id
+        : member.role === "member" || (input.personal ?? member.role !== "owner")
+          ? member.id
+          : null;
     const id = NodeCrypto.randomUUID();
-    const personal =
-      input.sourceKind === "byok_openai" && (input.personal ?? member.role !== "owner");
-    if (
-      member.role !== "owner" &&
-      !personal &&
-      !(member.role === "admin" && input.sourceKind === "byok_openai" && !input.baseURL)
-    )
-      return yield* newRoomError(403, "Shared agent access denied.");
-    if (
-      personal &&
-      (!member.userId ||
-        input.sourceKind !== "byok_openai" ||
-        input.baseURL ||
-        member.role === "viewer")
-    )
-      return yield* newRoomError(403, "A personal account and BYOK provider are required.");
     const ceiling =
       input.runtimeModeCeiling ??
       (input.sourceKind === "byok_openai" ? "read_only" : "approval_required");
@@ -181,10 +183,11 @@ const make = Effect.gen(function* () {
         ceiling === "read_only" ||
         !(yield* providers).some((provider) => provider.id === input.providerInstanceId)
       ) {
-        return yield* newRoomError(
-          400,
-          "Local agents require a project, a signed-in provider, and a supported runtime ceiling.",
-        );
+        return yield* new RoomError({
+          status: 400,
+          message:
+            "Local agents require a project, a signed-in provider, and a supported runtime ceiling.",
+        });
       }
     } else if (input.sourceKind === "peer_provider") {
       const peer = (yield* peers.discover).find(
@@ -199,10 +202,11 @@ const make = Effect.gen(function* () {
             provider.models.some((model) => model.id === input.model),
         )
       ) {
-        return yield* newRoomError(
-          400,
-          "Choose an available linked machine, project, provider, model, and runtime ceiling.",
-        );
+        return yield* new RoomError({
+          status: 400,
+          message:
+            "Choose an available linked machine, project, provider, model, and runtime ceiling.",
+        });
       }
     } else {
       const parsed = yield* Effect.try({
@@ -222,10 +226,10 @@ const make = Effect.gen(function* () {
         parsed.search ||
         parsed.hash
       ) {
-        return yield* newRoomError(
-          400,
-          "API base URL must use HTTPS without credentials, query, or fragment.",
-        );
+        return yield* new RoomError({
+          status: 400,
+          message: "API base URL must use HTTPS without credentials, query, or fragment.",
+        });
       }
       baseURL = parsed.href;
       reference = `room-agent-${id}`;
@@ -233,24 +237,49 @@ const make = Effect.gen(function* () {
     }
     const save = Effect.gen(function* () {
       const [created] =
-        yield* sql`INSERT INTO room_agents (id, room_id, handle, display_name, source_kind,
-        provider_instance_id, environment_id, remote_project_id, model, system_prompt, secret_reference, base_url, runtime_mode_ceiling, allow_member_invoke, added_by,owner_user_id)
-        VALUES (${id}, ${member.roomId}, ${input.handle}, ${input.displayName}, ${input.sourceKind},
+        yield* sql`INSERT INTO room_agents (id, room_id, owner_member_id, handle, display_name, source_kind,
+        provider_instance_id, environment_id, remote_project_id, model, system_prompt, secret_reference, base_url, runtime_mode_ceiling, added_by)
+        VALUES (${id}, ${member.roomId}, ${ownerMemberId}, ${input.handle}, ${input.displayName}, ${input.sourceKind},
           ${input.sourceKind === "byok_openai" ? null : input.providerInstanceId},
           ${input.sourceKind === "peer_provider" ? input.environmentId : null},
           ${input.sourceKind === "peer_provider" ? input.remoteProjectId : null}, ${input.model},
-          ${input.systemPrompt ?? null}, ${reference}, ${baseURL}, ${ceiling},
-          ${(input.allowMemberInvoke ?? input.sourceKind === "byok_openai") ? 1 : 0}, ${member.id},${personal ? member.userId! : null})
+          ${input.systemPrompt ?? null}, ${reference}, ${baseURL}, ${ceiling}, ${member.id})
         ON CONFLICT(room_id, handle) DO NOTHING RETURNING id`;
-      if (!created) return yield* newRoomError(409, "Agent handle already exists.");
+      if (!created)
+        return yield* new RoomError({ status: 409, message: "Agent handle already exists." });
       return id;
     });
     const cleanup =
       reference === null ? Effect.void : secrets.remove(reference).pipe(Effect.ignore);
     yield* save.pipe(Effect.onError(() => cleanup));
-    return (yield* store.agents(member.roomId, false, member.userId)).find(
-      (agent) => agent.id === id,
-    )!;
+    return (yield* store.agents(member.roomId, false, member.id)).find((agent) => agent.id === id)!;
+  });
+
+  const deleteAgent = Effect.fn("deleteRoomAgent")(function* (
+    roomId: string,
+    member: RoomMember,
+    id: string,
+  ) {
+    const [agent] = yield* sql<{
+      ref: string | null;
+      ownerMemberId: string | null;
+    }>`SELECT secret_reference AS ref, owner_member_id AS ownerMemberId
+      FROM room_agents WHERE room_id = ${roomId} AND id = ${id}`;
+    if (!agent) return yield* new RoomError({ status: 404, message: "Agent unavailable." });
+    const allowed =
+      agent.ownerMemberId === member.id ||
+      (member.role === "owner" && agent.ownerMemberId === null);
+    if (!allowed) return yield* new RoomError({ status: 403, message: "Agent access denied." });
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`UPDATE room_channels SET default_agent_id = NULL
+          WHERE room_id = ${roomId} AND default_agent_id = ${id}`;
+        yield* sql`DELETE FROM room_peer_thread_bindings
+          WHERE room_id = ${roomId} AND agent_id = ${id}`;
+        yield* sql`DELETE FROM room_agents WHERE id = ${id} AND room_id = ${roomId}`;
+      }),
+    );
+    if (agent.ref) yield* secrets.remove(agent.ref);
   });
 
   const post = Effect.fn("postRoomMessage")(function* (
@@ -260,11 +289,12 @@ const make = Effect.gen(function* () {
     input: typeof RoomMessageCreate.Type,
   ) {
     const [channel] = yield* store.channel(member.roomId, channelId);
-    if (!channel) return yield* newRoomError(404, "Channel is unavailable.");
+    if (!channel) return yield* new RoomError({ status: 404, message: "Channel is unavailable." });
     if (input.replyToMessageId) {
       const [reply] = yield* sql`SELECT id FROM room_messages WHERE id = ${input.replyToMessageId}
         AND room_id = ${member.roomId} AND channel_id = ${channelId}`;
-      if (!reply) return yield* newRoomError(400, "Reply target is unavailable.");
+      if (!reply)
+        return yield* new RoomError({ status: 400, message: "Reply target is unavailable." });
     }
     const result = yield* store.append(
       {
@@ -286,7 +316,10 @@ const make = Effect.gen(function* () {
       result.message.bodyMarkdown !== input.bodyMarkdown ||
       result.message.replyToMessageId !== (input.replyToMessageId ?? null)
     ) {
-      return yield* newRoomError(409, "Request ID already used for another message.");
+      return yield* new RoomError({
+        status: 409,
+        message: "Request ID already used for another message.",
+      });
     }
     if (result.created) {
       yield* publish({ type: "message", message: result.message });
@@ -298,7 +331,7 @@ const make = Effect.gen(function* () {
     return result.message;
   });
 
-  const stream = (member: RoomMember, channelId: string, after: number, sessionHash: string) =>
+  const stream = (member: RoomMember, channelId: string, after: number) =>
     Stream.unwrap(
       Effect.sync(() => {
         let cursor = after;
@@ -315,7 +348,7 @@ const make = Effect.gen(function* () {
           Stream.mapEffect((event) =>
             Effect.gen(function* () {
               const [active] =
-                yield* sql`SELECT id FROM room_members WHERE room_id = ${member.roomId} AND id = ${member.id} AND revoked_at IS NULL AND (role='owner' OR user_id IS NULL OR user_id IN (SELECT user_id FROM room_user_sessions WHERE token_hash=${sessionHash} AND revoked_at IS NULL AND expires_at>${now()}))`;
+                yield* sql`SELECT id FROM room_members WHERE room_id = ${member.roomId} AND id = ${member.id} AND revoked_at IS NULL`;
               if (!active) return null;
               const rows = yield* store.messages(member.roomId, channelId, cursor);
               cursor = rows.at(-1)?.seq ?? cursor;
@@ -342,28 +375,17 @@ const make = Effect.gen(function* () {
     auth,
     providers,
     peerProviders: peers.discover,
-    files,
     changed: (roomId: string) => publish({ type: "room.changed", roomId }),
     createRoom,
     createChannel,
     createInvite,
     redeem,
-    deletePersonal: Effect.fn(function* (roomId: string, userId: string | null, id: string) {
-      const [agent] = yield* sql<{
-        ref: string | null;
-      }>`SELECT secret_reference AS ref FROM room_agents WHERE room_id=${roomId} AND id=${id} AND owner_user_id=${userId}`;
-      if (!agent) return yield* newRoomError(404, "Agent unavailable.");
-      if (agent.ref) yield* secrets.remove(agent.ref);
-      yield* sql`DELETE FROM room_agents WHERE id=${id} AND room_id=${roomId} AND owner_user_id=${userId}`;
-    }),
     addAgent,
+    deleteAgent,
     post,
     stream,
   };
 });
-
-const newRoomError = (status: number, message: string) =>
-  Effect.fail(new RoomError({ status, message }));
 
 export class RoomsService extends Context.Service<RoomsService, Effect.Success<typeof make>>()(
   "t3/rooms/RoomsService",

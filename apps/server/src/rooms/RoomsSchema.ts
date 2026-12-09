@@ -17,36 +17,13 @@ const applyBaseSchema = Effect.fn("RoomsSchema.applyBaseSchema")(function* (
       description TEXT NOT NULL,
       owner_subject TEXT NOT NULL,
       project_id TEXT,
-      allow_member_files INTEGER NOT NULL DEFAULT 1,
       visibility TEXT NOT NULL DEFAULT 'invite_only',
       created_at TEXT NOT NULL,
       archived_at TEXT
     )`;
-  yield* sql`CREATE TABLE IF NOT EXISTS room_users (
-      id TEXT PRIMARY KEY,
-      host_subject TEXT UNIQUE,
-      display_name TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    )`;
-  yield* sql`CREATE TABLE IF NOT EXISTS room_user_identities (
-      provider TEXT NOT NULL,
-      provider_subject TEXT NOT NULL,
-      user_id TEXT NOT NULL REFERENCES room_users(id),
-      email TEXT,
-      display_name TEXT,
-      avatar_url TEXT,
-      PRIMARY KEY (provider, provider_subject)
-    )`;
-  yield* sql`CREATE TABLE IF NOT EXISTS room_user_sessions (
-      token_hash TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL REFERENCES room_users(id),
-      expires_at TEXT NOT NULL,
-      revoked_at TEXT
-    )`;
   yield* sql`CREATE TABLE IF NOT EXISTS room_members (
       id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL REFERENCES rooms(id),
-      user_id TEXT,
       display_name TEXT NOT NULL,
       avatar_color TEXT,
       role TEXT NOT NULL,
@@ -70,7 +47,7 @@ const applyBaseSchema = Effect.fn("RoomsSchema.applyBaseSchema")(function* (
   yield* sql`CREATE TABLE IF NOT EXISTS room_agents (
       id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL REFERENCES rooms(id),
-      owner_user_id TEXT REFERENCES room_users(id),
+      owner_member_id TEXT REFERENCES room_members(id),
       handle TEXT NOT NULL,
       display_name TEXT NOT NULL,
       accent_color TEXT,
@@ -83,7 +60,6 @@ const applyBaseSchema = Effect.fn("RoomsSchema.applyBaseSchema")(function* (
       secret_reference TEXT,
       base_url TEXT,
       runtime_mode_ceiling TEXT NOT NULL,
-      allow_member_invoke INTEGER NOT NULL,
       added_by TEXT NOT NULL,
       disabled_at TEXT,
       UNIQUE (room_id, handle)
@@ -138,45 +114,32 @@ const applyBaseSchema = Effect.fn("RoomsSchema.applyBaseSchema")(function* (
       PRIMARY KEY (room_id, channel_id, agent_id)
     )`;
 
-  if (!(yield* hasColumn(sql, "rooms", "allow_member_files"))) {
-    yield* sql`ALTER TABLE rooms ADD COLUMN allow_member_files INTEGER NOT NULL DEFAULT 1`;
-  }
   if (!(yield* hasColumn(sql, "room_agents", "remote_project_id"))) {
     yield* sql`ALTER TABLE room_agents ADD COLUMN remote_project_id TEXT`;
   }
-  if (!(yield* hasColumn(sql, "room_agents", "owner_user_id"))) {
-    yield* sql`ALTER TABLE room_agents ADD COLUMN owner_user_id TEXT REFERENCES room_users(id)`;
+  if (!(yield* hasColumn(sql, "room_agents", "owner_member_id"))) {
+    yield* sql`ALTER TABLE room_agents ADD COLUMN owner_member_id TEXT REFERENCES room_members(id)`;
   }
   if (!(yield* hasColumn(sql, "room_invites", "label"))) {
     yield* sql`ALTER TABLE room_invites ADD COLUMN label TEXT`;
   }
 
   yield* sql`CREATE INDEX IF NOT EXISTS room_messages_channel_seq ON room_messages(room_id, channel_id, seq)`;
-  yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS room_active_membership ON room_members(room_id, user_id) WHERE revoked_at IS NULL AND user_id IS NOT NULL`;
-
-  yield* sql`INSERT OR IGNORE INTO room_users (id, host_subject, display_name, created_at)
-      SELECT lower(hex(randomblob(16))), owner_subject, 'Host', MIN(created_at)
-      FROM rooms
-      GROUP BY owner_subject`;
-  yield* sql`UPDATE room_members
-      SET user_id = (
-        SELECT u.id
-        FROM rooms r
-        JOIN room_users u ON u.host_subject = r.owner_subject
-        WHERE r.id = room_members.room_id
-      )
-      WHERE role = 'owner' AND user_id IS NULL`;
 });
 
-const dropLegacyRoomAgentsSourceCheck = Effect.fn("RoomsSchema.dropLegacyRoomAgentsSourceCheck")(
+const migrateRoomAgentsOwnerMemberId = Effect.fn("RoomsSchema.migrateRoomAgentsOwnerMemberId")(
   function* (sql: SqlClient.SqlClient, appliedAt: string) {
+    const hasOwnerMemberId = yield* hasColumn(sql, "room_agents", "owner_member_id");
+    const hasAllowMemberInvoke = yield* hasColumn(sql, "room_agents", "allow_member_invoke");
+    const hasOwnerUserId = yield* hasColumn(sql, "room_agents", "owner_user_id");
     const [tableDef] = yield* sql<{ readonly sql: string | null }>`
       SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'room_agents'
     `;
-    const needsRebuild = tableDef?.sql?.includes("source_kind = 'byok_openai'") ?? false;
-    if (!needsRebuild) {
+    const hasLegacySourceCheck = tableDef?.sql?.includes("source_kind = 'byok_openai'") ?? false;
+
+    if (hasOwnerMemberId && !hasAllowMemberInvoke && !hasOwnerUserId && !hasLegacySourceCheck) {
       yield* sql`INSERT OR IGNORE INTO rooms_schema_migrations (id, name, applied_at)
-        VALUES (2, 'RoomAgentsDropOwnerSourceCheck', ${appliedAt})`;
+        VALUES (3, 'RoomAgentsOwnerMemberId', ${appliedAt})`;
       return;
     }
 
@@ -186,13 +149,34 @@ const dropLegacyRoomAgentsSourceCheck = Effect.fn("RoomsSchema.dropLegacyRoomAge
       yield* sql`PRAGMA foreign_keys = OFF`;
     }
 
+    const ownerMemberExpr = hasOwnerMemberId
+      ? "owner_member_id"
+      : hasOwnerUserId
+        ? `CASE
+            WHEN source_kind != 'byok_openai' THEN (
+              SELECT m.id FROM room_members m
+              WHERE m.room_id = room_agents.room_id AND m.role = 'owner'
+              LIMIT 1
+            )
+            WHEN owner_user_id IS NOT NULL THEN added_by
+            ELSE NULL
+          END`
+        : `CASE
+            WHEN source_kind != 'byok_openai' THEN (
+              SELECT m.id FROM room_members m
+              WHERE m.room_id = room_agents.room_id AND m.role = 'owner'
+              LIMIT 1
+            )
+            ELSE NULL
+          END`;
+
     yield* sql
       .withTransaction(
         Effect.gen(function* () {
           yield* sql`CREATE TABLE room_agents_new (
             id TEXT PRIMARY KEY,
             room_id TEXT NOT NULL REFERENCES rooms(id),
-            owner_user_id TEXT REFERENCES room_users(id),
+            owner_member_id TEXT REFERENCES room_members(id),
             handle TEXT NOT NULL,
             display_name TEXT NOT NULL,
             accent_color TEXT,
@@ -205,25 +189,24 @@ const dropLegacyRoomAgentsSourceCheck = Effect.fn("RoomsSchema.dropLegacyRoomAge
             secret_reference TEXT,
             base_url TEXT,
             runtime_mode_ceiling TEXT NOT NULL,
-            allow_member_invoke INTEGER NOT NULL,
             added_by TEXT NOT NULL,
             disabled_at TEXT,
             UNIQUE (room_id, handle)
           )`;
           yield* sql`INSERT INTO room_agents_new (
-            id, room_id, owner_user_id, handle, display_name, accent_color, source_kind,
+            id, room_id, owner_member_id, handle, display_name, accent_color, source_kind,
             environment_id, remote_project_id, provider_instance_id, model, system_prompt,
-            secret_reference, base_url, runtime_mode_ceiling, allow_member_invoke, added_by, disabled_at
+            secret_reference, base_url, runtime_mode_ceiling, added_by, disabled_at
           )
           SELECT
-            id, room_id, owner_user_id, handle, display_name, accent_color, source_kind,
+            id, room_id, ${sql.literal(ownerMemberExpr)}, handle, display_name, accent_color, source_kind,
             environment_id, remote_project_id, provider_instance_id, model, system_prompt,
-            secret_reference, base_url, runtime_mode_ceiling, allow_member_invoke, added_by, disabled_at
+            secret_reference, base_url, runtime_mode_ceiling, added_by, disabled_at
           FROM room_agents`;
           yield* sql`DROP TABLE room_agents`;
           yield* sql`ALTER TABLE room_agents_new RENAME TO room_agents`;
           yield* sql`INSERT OR IGNORE INTO rooms_schema_migrations (id, name, applied_at)
-            VALUES (2, 'RoomAgentsDropOwnerSourceCheck', ${appliedAt})`;
+            VALUES (3, 'RoomAgentsOwnerMemberId', ${appliedAt})`;
         }),
       )
       .pipe(
@@ -258,8 +241,8 @@ export const ensureRoomsSchema = Effect.gen(function* () {
     );
   }
 
-  if (!applied.has(2)) {
+  if (!applied.has(3)) {
     const appliedAt = DateTime.formatIso(yield* DateTime.now);
-    yield* dropLegacyRoomAgentsSourceCheck(sql, appliedAt);
+    yield* migrateRoomAgentsOwnerMemberId(sql, appliedAt);
   }
 });
