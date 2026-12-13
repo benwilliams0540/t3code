@@ -4,6 +4,7 @@ import {
   RoomChannelCreate,
   RoomCreate,
   RoomInviteCreate,
+  RoomIssueThreadCreate,
   RoomMessageCreate,
   RoomReadUpdate,
   RoomRedeem,
@@ -178,6 +179,35 @@ const routes = Layer.mergeAll(
           HAVING MAX(seq) > COALESCE(MAX(CASE WHEN member_id = ${member.id} THEN last_read_seq END), 0)
         `).map((row) => row.channelId),
       });
+    }),
+  ),
+  route(
+    "GET",
+    "/:roomId/work",
+    Effect.gen(function* () {
+      const { service, room, member } = yield* access();
+      return yield* json(yield* service.workSnapshot(room, member));
+    }),
+  ),
+  route(
+    "GET",
+    "/:roomId/issue-threads",
+    Effect.gen(function* () {
+      const { service, room, member } = yield* access();
+      return yield* json(yield* service.listIssueThreads(room.id, member));
+    }),
+  ),
+  route(
+    "POST",
+    "/:roomId/issue-threads",
+    Effect.gen(function* () {
+      const { service, room, member } = yield* access(["owner"]);
+      const result = yield* service.startIssueThread(
+        room,
+        member,
+        yield* read(RoomIssueThreadCreate),
+      );
+      return yield* json(result.issueThread, result.created ? 201 : 200);
     }),
   ),
   route(

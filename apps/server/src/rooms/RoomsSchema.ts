@@ -245,4 +245,43 @@ export const ensureRoomsSchema = Effect.gen(function* () {
     const appliedAt = DateTime.formatIso(yield* DateTime.now);
     yield* migrateRoomAgentsOwnerMemberId(sql, appliedAt);
   }
+
+  if (!applied.has(4)) {
+    const appliedAt = DateTime.formatIso(yield* DateTime.now);
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`CREATE TABLE IF NOT EXISTS room_issue_threads (
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL REFERENCES rooms(id),
+          channel_id TEXT NOT NULL REFERENCES room_channels(id),
+          created_by_member_id TEXT NOT NULL REFERENCES room_members(id),
+          client_request_id TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          target_host TEXT NOT NULL DEFAULT 'local',
+          issue_tracker TEXT NOT NULL,
+          issue_host TEXT NOT NULL,
+          issue_scope TEXT NOT NULL,
+          issue_key TEXT NOT NULL,
+          issue_url TEXT NOT NULL,
+          issue_title TEXT NOT NULL,
+          thread_id TEXT NOT NULL,
+          command_id TEXT NOT NULL,
+          branch TEXT,
+          worktree_path TEXT,
+          pr_url TEXT,
+          pr_number INTEGER,
+          pr_state TEXT,
+          room_message_id TEXT,
+          status TEXT NOT NULL DEFAULT 'starting',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          UNIQUE (room_id, created_by_member_id, client_request_id)
+        )`;
+        yield* sql`CREATE INDEX IF NOT EXISTS room_issue_threads_room_created
+          ON room_issue_threads(room_id, created_at DESC)`;
+        yield* sql`INSERT OR IGNORE INTO rooms_schema_migrations (id, name, applied_at)
+          VALUES (4, 'RoomIssueThreads', ${appliedAt})`;
+      }),
+    );
+  }
 });

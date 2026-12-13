@@ -13,6 +13,48 @@ import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ensureRoomsSchema } from "./RoomsSchema.ts";
 
+export interface StoredRoomIssueThread {
+  readonly id: string;
+  readonly roomId: string;
+  readonly channelId: string;
+  readonly createdByMemberId: string;
+  readonly clientRequestId: string;
+  readonly projectId: string;
+  readonly targetHost: "local";
+  readonly issueTracker: string;
+  readonly issueHost: string;
+  readonly issueScope: string;
+  readonly issueKey: string;
+  readonly issueUrl: string;
+  readonly issueTitle: string;
+  readonly threadId: string;
+  readonly commandId: string;
+  readonly branch: string | null;
+  readonly worktreePath: string | null;
+  readonly prUrl: string | null;
+  readonly prNumber: number | null;
+  readonly prState: string | null;
+  readonly roomMessageId: string | null;
+  readonly status: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface StoredLinkedAgentTurn {
+  readonly messageId: string;
+  readonly channelId: string;
+  readonly channelName: string;
+  readonly agentId: string;
+  readonly agentHandle: string | null;
+  readonly agentDisplayName: string;
+  readonly agentOwnerMemberId: string | null;
+  readonly linkedEnvironmentId: string | null;
+  readonly linkedThreadId: string;
+  readonly linkedRunId: string | null;
+  readonly bodyMarkdown: string;
+  readonly createdAt: string;
+}
+
 // @effect-diagnostics-next-line globalDate:off - Synchronous timestamp helper used inside SQL templates across Rooms.
 export const now = () => new Date().toISOString();
 export const makeRoomsStore = Effect.gen(function* () {
@@ -35,6 +77,9 @@ export const makeRoomsStore = Effect.gen(function* () {
   );
   const agentFields = sql.literal(
     "id, room_id AS roomId, owner_member_id AS ownerMemberId, handle, display_name AS displayName, model, source_kind AS sourceKind, environment_id AS environmentId, remote_project_id AS remoteProjectId, provider_instance_id AS providerInstanceId, runtime_mode_ceiling AS runtimeModeCeiling",
+  );
+  const issueThreadFields = sql.literal(
+    "id, room_id AS roomId, channel_id AS channelId, created_by_member_id AS createdByMemberId, client_request_id AS clientRequestId, project_id AS projectId, target_host AS targetHost, issue_tracker AS issueTracker, issue_host AS issueHost, issue_scope AS issueScope, issue_key AS issueKey, issue_url AS issueUrl, issue_title AS issueTitle, thread_id AS threadId, command_id AS commandId, branch, worktree_path AS worktreePath, pr_url AS prUrl, pr_number AS prNumber, pr_state AS prState, room_message_id AS roomMessageId, status, created_at AS createdAt, updated_at AS updatedAt",
   );
 
   return {
@@ -136,6 +181,33 @@ export const makeRoomsStore = Effect.gen(function* () {
         last_read_seq = MAX(last_read_seq, excluded.last_read_seq), updated_at = excluded.updated_at
       RETURNING room_id AS roomId, channel_id AS channelId, member_id AS memberId,
         last_read_seq AS lastReadSeq, updated_at AS updatedAt`,
+    issueThreadByRequest: (roomId: string, memberId: string, clientRequestId: string) =>
+      sql<StoredRoomIssueThread>`
+      SELECT ${issueThreadFields} FROM room_issue_threads
+      WHERE room_id = ${roomId}
+        AND created_by_member_id = ${memberId}
+        AND client_request_id = ${clientRequestId}`,
+    issueThreads: (roomId: string) => sql<StoredRoomIssueThread>`
+      SELECT ${issueThreadFields} FROM room_issue_threads
+      WHERE room_id = ${roomId}
+      ORDER BY created_at DESC LIMIT 50`,
+    linkedAgentTurns: (roomId: string) => sql<StoredLinkedAgentTurn>`
+      SELECT m.id AS messageId, m.channel_id AS channelId, c.name AS channelName,
+        m.author_id AS agentId, a.handle AS agentHandle,
+        COALESCE(a.display_name, m.author_name_snapshot) AS agentDisplayName,
+        a.owner_member_id AS agentOwnerMemberId,
+        m.linked_environment_id AS linkedEnvironmentId,
+        m.linked_thread_id AS linkedThreadId,
+        m.linked_run_id AS linkedRunId,
+        m.body_markdown AS bodyMarkdown,
+        m.created_at AS createdAt
+      FROM room_messages m
+      JOIN room_channels c ON c.id = m.channel_id
+      LEFT JOIN room_agents a ON a.id = m.author_id
+      WHERE m.room_id = ${roomId}
+        AND m.author_kind = 'agent'
+        AND m.linked_thread_id IS NOT NULL
+      ORDER BY m.seq DESC LIMIT 50`,
   };
 });
 export type RoomsStore = Effect.Success<typeof makeRoomsStore>;
