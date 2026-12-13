@@ -437,6 +437,19 @@ export const makeRoomsIssueThreads = Effect.fn("makeRoomsIssueThreads")(function
               runtimeMode: mode,
               interactionMode: "default",
             }),
+            // A launch that produced no thread must not leave a row that Work shows as
+            // "Preparing" forever. If the thread state cannot be read, keep the row.
+            Effect.tapError(() =>
+              orchestrator.getThreadShell(ids.threadId).pipe(
+                Effect.flatMap((shell) =>
+                  shell === null
+                    ? sql`DELETE FROM room_issue_threads
+                        WHERE id = ${rowId} AND room_message_id IS NULL`
+                    : Effect.void,
+                ),
+                Effect.ignore,
+              ),
+            ),
             Effect.mapError((error) => {
               if (isRoomError(error)) return error;
               return new RoomError({

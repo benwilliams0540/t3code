@@ -13,6 +13,7 @@ export function RoomWorkPanel({
   snapshot,
   viewState,
   owner,
+  hasPeerAgents,
   retrying,
   onRetry,
   onJumpToMessage,
@@ -21,6 +22,8 @@ export function RoomWorkPanel({
   snapshot: RoomWorkSnapshot | null;
   viewState: DerivedWorkViewState;
   owner: boolean;
+  /** The viewer runs agents on a linked machine, whose pending approvals this room cannot read. */
+  hasPeerAgents: boolean;
   retrying: boolean;
   onRetry: () => void;
   onJumpToMessage: (channelId: string, messageId: string) => void;
@@ -135,12 +138,21 @@ export function RoomWorkPanel({
 
           {viewState.needsYouStatus === "loading" && <p>{gt`Checking pending items…`}</p>}
 
-          {viewState.needsYouStatus === "clear" && <p>{gt`Nothing needs you.`}</p>}
+          {viewState.needsYouStatus === "clear" && (
+            <p>
+              {hasPeerAgents
+                ? gt`Nothing needs you on this machine. Approvals on a linked machine show there, not here.`
+                : gt`Nothing needs you.`}
+            </p>
+          )}
 
           {snapshot && snapshot.needsYou.items.length > 0 && (
             <div className={styles["rooms-list"]}>
               {snapshot.needsYou.items.map((item) => (
-                <div key={item.id} className={styles["rooms-work-row"]}>
+                <div
+                  key={item.id}
+                  className={`${styles["rooms-work-row"]} ${styles["rooms-needs-row"]}`}
+                >
                   <div className={styles["rooms-work-row-main"]}>
                     <div className={styles["rooms-message-meta"]}>
                       <strong>{item.summary}</strong>
@@ -234,7 +246,9 @@ export function RoomWorkPanel({
                           {item.branch}
                         </>
                       ) : null}
-                      {item.sharedWaitingSummary ? ` · ${item.sharedWaitingSummary}` : ""}
+                      {item.status === "waiting"
+                        ? ` · ${item.canOpenThread ? gt`Waiting on you` : gt`Waiting on host`}`
+                        : ""}
                     </small>
                   </div>
                   <div className={styles["rooms-actions"]}>

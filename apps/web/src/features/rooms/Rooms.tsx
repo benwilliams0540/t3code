@@ -217,8 +217,8 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
   const [creating, setCreating] = useState(false);
   const base = `/${encodeURIComponent(id)}`;
 
-  const refreshWork = () => {
-    setWorkLoading(true);
+  const refreshWork = (quiet = false) => {
+    if (!quiet) setWorkLoading(true);
     return client
       .json<RoomWorkSnapshot>(base + "/work")
       .then(
@@ -257,6 +257,15 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
       window.removeEventListener("offline", onOffline);
     };
   }, [refreshWork]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Thread state changes without a room event, so poll while the room is connected and visible.
+  useEffect(() => {
+    if (!streamConnected) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void refreshWork(true);
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [streamConnected, refreshWork]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the current room and roster.
   useEffect(() => {
@@ -450,6 +459,9 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
             snapshot={workSnapshot}
             viewState={workViewState}
             owner={isOwner}
+            hasPeerAgents={activeAgents.some(
+              (agent) => agent.sourceKind === "peer_provider" && agent.ownerMemberId === member.id,
+            )}
             retrying={workLoading}
             onRetry={() => void refreshWork()}
             onJumpToMessage={(targetChannelId, messageId) => {

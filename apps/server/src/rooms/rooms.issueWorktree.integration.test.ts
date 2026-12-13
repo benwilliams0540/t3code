@@ -700,6 +700,25 @@ it("survives disconnect before confirmation with exactly one thread and worktree
     expect(parallelHydrated!.worktreePath).not.toBe(hydrated!.worktreePath);
     expect(listWorktrees(repoDir)).toHaveLength(3); // main + 2 separate worktrees
 
+    // A retry sent while the first copy of the request is still running shares its launch.
+    const racePayload = { ...issuePayload, clientRequestId: "race-key-3" };
+    const raced = await Promise.all([
+      httpJson(`${roomPath}/issue-threads`, "POST", ownerCookie, racePayload),
+      httpJson(`${roomPath}/issue-threads`, "POST", ownerCookie, racePayload),
+    ]);
+    expect(raced.map(({ res }) => res.status).toSorted()).toEqual([200, 201]);
+    const racedThreads = raced.map(({ data }) => decodeIssueThread(data));
+    expect(racedThreads[0]!.threadId).toBe(racedThreads[1]!.threadId);
+    expect(((await httpJson("/test/thread-count", "GET")).data as { count: number }).count).toBe(3);
+    await expect
+      .poll(async () => {
+        const list = (await httpJson(`${roomPath}/issue-threads`, "GET", ownerCookie))
+          .data as Array<RoomIssueThread>;
+        return list.find((entry) => entry.id === racedThreads[0]!.id)?.worktreePath ?? null;
+      })
+      .toBeTruthy();
+    expect(listWorktrees(repoDir)).toHaveLength(4); // main + 3, not 5
+
     // 3. Needs You privacy & offline honesty (#66)
     // Simulate a pending command approval on the owner's thread.
     const { res: simRes } = await httpJson("/test/simulate-approval", "POST", undefined, {

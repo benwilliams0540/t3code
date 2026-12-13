@@ -134,7 +134,6 @@
 }
 .rooms-directory form,
 .rooms-claim form,
-.rooms-channel-start,
 .rooms-channel-form,
 .rooms-identity,
 .rooms-form,
@@ -290,8 +289,10 @@
   margin-left: auto;
 }
 .rooms-roster summary {
-  border: 1px solid var(--rooms-border);
+  border: 1px solid transparent;
   border-radius: var(--radius, 8px);
+  background: transparent;
+  color: var(--muted-foreground);
   font-size: 13px;
   white-space: nowrap;
   list-style: none;
@@ -333,12 +334,13 @@
   margin-inline: auto;
   padding: 22px clamp(14px, 3vw, 38px) 18px;
   display: grid;
-  gap: 6px;
+  gap: 2px;
 }
+/* The conversation is the one flat surface: only chrome around it gets boxes and borders. */
 .rooms-channel-start {
-  padding: 16px 18px;
+  padding: 4px 10px 16px;
   margin-bottom: 10px;
-  box-shadow: var(--rooms-shadow);
+  border-bottom: 1px solid var(--border);
 }
 .rooms-channel-start > span {
   display: inline-flex;
@@ -350,14 +352,11 @@
 .rooms-message {
   display: flex;
   gap: 12px;
-  padding: 11px 14px;
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--card) 68%, transparent);
+  padding: 8px 10px;
+  border-radius: 8px;
 }
 .rooms-message:hover {
-  background: var(--card);
-  border-color: var(--rooms-border);
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
 }
 .rooms-avatar {
   display: inline-flex;
@@ -366,10 +365,19 @@
   flex: none;
   width: 35px;
   height: 35px;
-  border-radius: 10px;
+  border-radius: 50%;
   background: var(--muted);
   border: 1px solid var(--rooms-border);
   font-weight: 720;
+}
+/* People: round, each in their own colour. Agents: square and tinted. */
+.rooms-person-avatar {
+  background: hsl(var(--rooms-hue, 220) 46% 42%);
+  border-color: transparent;
+  color: #fff;
+}
+.rooms-agent-avatar {
+  border-radius: 9px;
 }
 .rooms-message-content {
   flex: 1;
@@ -387,22 +395,46 @@
   line-height: 1.58;
   margin-top: 4px;
 }
-.rooms-agent-card {
-  border-color: var(--rooms-tint-border);
-  border-left: 3px solid var(--primary);
-  background: color-mix(in srgb, var(--rooms-tint) 42%, var(--card));
-  margin-block: 4px;
-  box-shadow: var(--rooms-shadow);
-}
+.rooms-agent-card,
 .rooms-agent-card:hover {
-  background: color-mix(in srgb, var(--rooms-tint) 56%, var(--card));
-  border-color: var(--primary);
+  background: var(--rooms-tint);
+  box-shadow: inset 3px 0 0 var(--primary);
+  margin-block: 4px;
+  padding-block: 11px;
 }
-.rooms-agent-card a {
+.rooms-agent-card .rooms-message-meta strong {
+  color: var(--primary);
+}
+:is(.rooms-agent-card, .rooms-event) a {
   display: inline-block;
   color: var(--primary);
   font-weight: 650;
+}
+.rooms-agent-card a {
   margin-top: 8px;
+}
+/* A work event marks a point in the conversation; it is not a message. */
+.rooms-event {
+  display: flex;
+  gap: 12px;
+  margin-block: 6px;
+  padding: 8px 10px;
+  border-block: 1px dashed var(--border);
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.rooms-event > svg {
+  flex: none;
+  width: 35px;
+  margin-top: 2px;
+}
+.rooms-event a[target="_blank"] {
+  display: block;
+  font-weight: 500;
+}
+.rooms-event small + a {
+  margin-left: 10px;
 }
 .rooms-badge {
   border: 1px solid var(--rooms-tint-border);
@@ -563,12 +595,14 @@
   font-size: 12px;
 }
 .rooms-work-panel {
+  position: relative;
+  z-index: 1;
   display: grid;
   gap: 12px;
   padding: 14px 20px;
   background: var(--card);
-  border-bottom: 1px solid var(--border);
-  box-shadow: var(--rooms-shadow);
+  border-bottom: 1px solid var(--rooms-border);
+  box-shadow: 0 10px 24px rgb(0 0 0 / 22%);
   max-height: 46vh;
   overflow: auto;
 }
@@ -582,9 +616,27 @@
   display: grid;
   gap: 10px;
 }
+.rooms-work-panel .rooms-list {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+.rooms-work-panel .rooms-list > div {
+  padding-inline: 6px;
+}
 .rooms-work-row {
   justify-content: space-between;
   align-items: center;
+}
+.rooms-work-panel .rooms-list > .rooms-needs-row {
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, #d97706 11%, transparent);
+  box-shadow: inset 3px 0 0 #d97706;
+}
+.rooms-needs-row + .rooms-needs-row {
+  margin-top: 6px;
 }
 .rooms-work-row-main {
   display: grid;
@@ -673,9 +725,10 @@
   background: color-mix(in srgb, var(--destructive) 14%, transparent);
   color: var(--destructive);
 }
-.rooms-message[data-focused="true"] {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 2px var(--rooms-tint);
+:is(.rooms-message, .rooms-event)[data-focused="true"] {
+  border-radius: 8px;
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 .rooms .rail-toggle {
   display: none;

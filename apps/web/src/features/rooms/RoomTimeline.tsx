@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import type { RoomAgent, RoomChannel, RoomMember, RoomMessage } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { Bot, GitBranch, Hash, Send } from "lucide-react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type FormEvent, useEffect, useRef, useState } from "react";
 
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import type { RoomClient } from "./api";
@@ -16,6 +16,15 @@ type Draft = { agentId: string; replyToMessageId: string; body: string };
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const isPersonalByok = (agent?: RoomAgent) =>
   Boolean(agent?.ownerMemberId && agent.sourceKind === "byok_openai");
+const timeLabel = (iso: string) =>
+  new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+/** A stable colour per person, so people are told apart from each other and from agents. */
+const personHue = (id: string) => {
+  let hash = 0;
+  for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) % 360;
+  return { "--rooms-hue": String(hash) } as CSSProperties;
+};
+const linkLine = /^https:\/\/\S+$/;
 
 export function RoomTimeline({
   channel,
@@ -237,59 +246,75 @@ export function RoomTimeline({
             const isRunning = Boolean(isAgent && message.linkedThreadId && !message.linkedRunId);
             const isPersonal =
               isAgent && isPersonalByok(agents.find((agent) => agent.id === message.authorId));
+            const threadLink = owner && environmentId && message.linkedThreadId && (
+              <Link
+                to="/$environmentId/$threadId"
+                params={{
+                  environmentId: message.linkedEnvironmentId ?? environmentId,
+                  threadId: message.linkedThreadId,
+                }}
+              >
+                {gt`Open Live Thread ↗`}
+              </Link>
+            );
+            // Work events are markers in the conversation, not something a person or agent said.
+            if (isSystem) {
+              return (
+                <div
+                  className={styles["rooms-event"]}
+                  key={message.id}
+                  data-message-id={message.id}
+                  data-focused={focusMessageId === message.id ? "true" : undefined}
+                >
+                  <GitBranch size={15} />
+                  <div className={styles["rooms-message-content"]}>
+                    {message.bodyMarkdown.split("\n").map((line, index) =>
+                      linkLine.test(line) ? (
+                        // oxlint-disable-next-line react/no-array-index-key -- Lines of one stored message never reorder.
+                        <a key={index} href={line} target="_blank" rel="noreferrer">
+                          {line}
+                        </a>
+                      ) : (
+                        // oxlint-disable-next-line react/no-array-index-key -- Lines of one stored message never reorder.
+                        <p key={index}>{line}</p>
+                      ),
+                    )}
+                    <small>
+                      {message.authorNameSnapshot} ·{" "}
+                      <time dateTime={message.createdAt}>{timeLabel(message.createdAt)}</time>
+                    </small>
+                    {threadLink}
+                  </div>
+                </div>
+              );
+            }
             return (
               <article
-                className={`${styles["rooms-message"]} ${isAgent || isSystem ? styles["rooms-agent-card"] : ""}`}
+                className={`${styles["rooms-message"]} ${isAgent ? styles["rooms-agent-card"] : ""}`}
                 key={message.id}
                 data-message-id={message.id}
                 data-focused={focusMessageId === message.id ? "true" : undefined}
               >
                 <span
-                  className={`${styles["rooms-avatar"]} ${isAgent || isSystem ? styles["rooms-agent-avatar"] : ""}`}
+                  className={`${styles["rooms-avatar"]} ${isAgent ? styles["rooms-agent-avatar"] : styles["rooms-person-avatar"]}`}
+                  style={isAgent ? undefined : personHue(message.authorId)}
                 >
-                  {isSystem ? (
-                    <GitBranch size={17} />
-                  ) : isAgent ? (
-                    <Bot size={17} />
-                  ) : (
-                    message.authorNameSnapshot.slice(0, 1)
-                  )}
+                  {isAgent ? <Bot size={17} /> : message.authorNameSnapshot.slice(0, 1)}
                 </span>
                 <div className={styles["rooms-message-content"]}>
                   <div className={styles["rooms-message-meta"]}>
                     <strong>{message.authorNameSnapshot}</strong>
-                    {(isAgent || isSystem) && (
+                    {isAgent && (
                       <span className={styles["rooms-badge"]}>
-                        {isSystem
-                          ? gt`Worktree`
-                          : isRunning
-                            ? gt`In progress`
-                            : isPersonal
-                              ? gt`Personal BYOK`
-                              : gt`Agent`}
+                        {isRunning ? gt`In progress` : isPersonal ? gt`Personal BYOK` : gt`Agent`}
                       </span>
                     )}
-                    <time dateTime={message.createdAt}>
-                      {new Date(message.createdAt).toLocaleTimeString([], {
-                        hour: "numeric",
-                        minute: "2-digit",
-                      })}
-                    </time>
+                    <time dateTime={message.createdAt}>{timeLabel(message.createdAt)}</time>
                   </div>
                   <div className={styles["rooms-body"]}>
                     {message.bodyMarkdown.replace(/@\[([^\]]+)\]/g, "@$1")}
                   </div>
-                  {owner && environmentId && message.linkedThreadId && (
-                    <Link
-                      to="/$environmentId/$threadId"
-                      params={{
-                        environmentId: message.linkedEnvironmentId ?? environmentId,
-                        threadId: message.linkedThreadId,
-                      }}
-                    >
-                      {gt`Open Live Thread ↗`}
-                    </Link>
-                  )}
+                  {threadLink}
                 </div>
               </article>
             );
