@@ -1,14 +1,33 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { Room, RoomAgent, RoomChannel, RoomInvite, RoomMember } from "@t3tools/contracts";
+import type {
+  Room,
+  RoomAgent,
+  RoomChannel,
+  RoomInvite,
+  RoomMember,
+  RoomWorkSnapshot,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { ArrowLeft, Bot, Hash, MessagesSquare, Plus, UserPlus } from "lucide-react";
+import {
+  Activity,
+  ArrowLeft,
+  Bot,
+  GitBranch,
+  Hash,
+  MessagesSquare,
+  Plus,
+  UserPlus,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useProjects } from "../../state/entities";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
 import { roomClient, type RoomClient } from "./api";
 import { RoomInviteDialog } from "./RoomInviteDialog";
+import { RoomIssueThreadDialog } from "./RoomIssueThreadDialog";
 import { RoomTimeline } from "./RoomTimeline";
+import { RoomWorkPanel } from "./RoomWorkPanel";
+import { deriveWorkViewState } from "./workState";
 import styles from "./rooms.module.css";
 
 const ownerClient = roomClient(true);
@@ -176,16 +195,43 @@ export function GuestRoom({ roomId }: { roomId: string }) {
 
 function RoomView({ id, client, back }: { id: string; client: RoomClient; back?: () => void }) {
   const gt = useGT();
+  const projects = useProjects();
   const [details, setDetails] = useState<Details>();
   const [people, setPeople] = useState<People>();
   const [selected, setSelected] = useState<string>();
+  const [focusMessageId, setFocusMessageId] = useState<string>();
   const [error, setError] = useState("");
   const [inviteOpen, setInviteOpen] = useState(false);
+  const [issueDialogOpen, setIssueDialogOpen] = useState(false);
+  const [workOpen, setWorkOpen] = useState(false);
+  const [workSnapshot, setWorkSnapshot] = useState<RoomWorkSnapshot | null>(null);
+  const [workLoading, setWorkLoading] = useState(true);
+  const [workError, setWorkError] = useState<string | null>(null);
+  const [streamConnected, setStreamConnected] = useState(false);
+  const [browserOnline, setBrowserOnline] = useState(() =>
+    typeof navigator === "undefined" ? true : navigator.onLine,
+  );
   const [railOpen, setRailOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [channelError, setChannelError] = useState("");
   const [creating, setCreating] = useState(false);
   const base = `/${encodeURIComponent(id)}`;
+
+  const refreshWork = () => {
+    setWorkLoading(true);
+    return client
+      .json<RoomWorkSnapshot>(base + "/work")
+      .then(
+        (nextWork) => {
+          setWorkSnapshot(nextWork);
+          setWorkError(null);
+        },
+        (cause: unknown) => {
+          setWorkError(errorText(cause));
+        },
+      )
+      .finally(() => setWorkLoading(false));
+  };
 
   const refresh = async () => {
     const [next, roster] = await Promise.all([
@@ -194,7 +240,23 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
     ]);
     setDetails(next);
     setPeople(roster);
+    await refreshWork();
   };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track browser online/offline transitions for honest Needs You status.
+  useEffect(() => {
+    const onOnline = () => {
+      setBrowserOnline(true);
+      void refreshWork();
+    };
+    const onOffline = () => setBrowserOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, [refreshWork]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the current room and roster.
   useEffect(() => {
@@ -215,6 +277,22 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
   const activeAgents = agents.filter((agent) => !agent.disabledAt);
   const channel = channels.find((entry) => entry.id === selected) ?? channels[0];
   const canManage = member.role === "owner" || member.role === "admin";
+  const isOwner = Boolean(back) && member.role === "owner";
+  const linkedProject = room.projectId
+    ? projects.find((entry) => entry.id === room.projectId)
+    : undefined;
+  const projectTitle = linkedProject?.title ?? room.projectId ?? gt`No project`;
+  const workViewState = deriveWorkViewState({
+    browserOnline,
+    streamConnected,
+    loading: workLoading,
+    fetchError: workError,
+    snapshot: workSnapshot,
+  });
+  const workAlert =
+    workViewState.needsYouStatus === "action_needed" ||
+    workViewState.needsYouStatus === "stale" ||
+    workViewState.needsYouStatus === "unavailable";
   const agentSourceLabel = (agent: RoomAgent) =>
     agent.ownerMemberId && agent.sourceKind === "byok_openai"
       ? gt`Personal BYOK`
@@ -334,6 +412,32 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
               ))}
             </ul>
           </details>
+          <button
+            type="button"
+            aria-expanded={workOpen}
+            className={workAlert ? styles["rooms-work-alert"] : undefined}
+            onClick={() => {
+              const nextOpen = !workOpen;
+              setWorkOpen(nextOpen);
+              if (nextOpen) void refreshWork();
+            }}
+          >
+            <Activity size={16} />
+            {gt`Work`}
+            {workViewState.activeCount > 0 && (
+              <span className={styles["rooms-count"]}>{workViewState.activeCount}</span>
+            )}
+            {(workViewState.needsYouStatus === "stale" ||
+              workViewState.needsYouStatus === "unavailable") && (
+              <span className={styles["rooms-status-dot"]} aria-label={gt`Status unavailable`} />
+            )}
+          </button>
+          {isOwner && room.projectId && channel && (
+            <button type="button" onClick={() => setIssueDialogOpen(true)}>
+              <GitBranch size={16} />
+              {gt`Issue`}
+            </button>
+          )}
           {member.role !== "viewer" && (
             <button onClick={() => setInviteOpen(true)}>
               {canManage ? <UserPlus size={16} /> : <Bot size={16} />}
@@ -341,6 +445,21 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
             </button>
           )}
         </header>
+        {workOpen && (
+          <RoomWorkPanel
+            snapshot={workSnapshot}
+            viewState={workViewState}
+            owner={isOwner}
+            retrying={workLoading}
+            onRetry={() => void refreshWork()}
+            onJumpToMessage={(targetChannelId, messageId) => {
+              setSelected(targetChannelId);
+              setFocusMessageId(messageId);
+              setWorkOpen(false);
+            }}
+            onClose={() => setWorkOpen(false)}
+          />
+        )}
         {error && (
           <p className={styles["rooms-error"]} role="alert">
             {error}
@@ -356,9 +475,25 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
             member={member}
             refresh={refresh}
             owner={Boolean(back)}
+            focusMessageId={focusMessageId}
+            onConnectionChange={setStreamConnected}
           />
         )}
       </section>
+      {issueDialogOpen && isOwner && room.projectId && channel && (
+        <RoomIssueThreadDialog
+          client={client}
+          base={base}
+          room={room}
+          channel={channel}
+          projectTitle={projectTitle}
+          onStarted={async () => {
+            await refresh();
+            setWorkOpen(true);
+          }}
+          close={() => setIssueDialogOpen(false)}
+        />
+      )}
       {inviteOpen && (
         <RoomInviteDialog
           client={client}

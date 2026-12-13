@@ -3,7 +3,7 @@ import { SecureRandom } from "effect/crypto";
 import { Link } from "@tanstack/react-router";
 import type { RoomAgent, RoomChannel, RoomMember, RoomMessage } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { Bot, Hash, Send } from "lucide-react";
+import { Bot, GitBranch, Hash, Send } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
@@ -25,6 +25,8 @@ export function RoomTimeline({
   member,
   refresh,
   owner,
+  focusMessageId,
+  onConnectionChange,
 }: {
   channel: RoomChannel;
   client: RoomClient;
@@ -33,6 +35,8 @@ export function RoomTimeline({
   member: RoomMember;
   refresh: () => Promise<void>;
   owner: boolean;
+  focusMessageId?: string | undefined;
+  onConnectionChange?: ((connected: boolean) => void) | undefined;
 }) {
   const gt = useGT();
   const environmentId = useAtomValue(primaryEnvironmentIdAtom);
@@ -73,6 +77,7 @@ export function RoomTimeline({
         await refresh();
         if (controller.signal.aborted) return;
         setConnected(true);
+        onConnectionChange?.(true);
         await client.stream(`${path}/stream?after=${cursor}`, controller.signal, (event) => {
           if (event.type === "message") receive(event.message);
           else if (event.type === "room.changed") {
@@ -90,6 +95,7 @@ export function RoomTimeline({
       }
       if (!controller.signal.aborted) {
         setConnected(false);
+        onConnectionChange?.(false);
         setDrafts({});
         retry = setTimeout(() => void connect(), 1800);
       }
@@ -99,7 +105,7 @@ export function RoomTimeline({
       controller.abort();
       clearTimeout(retry);
     };
-  }, [client, path, refresh]);
+  }, [client, path, refresh, onConnectionChange]);
 
   const lastSeq = messages.at(-1)?.seq;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Mark visible messages read on document visibility changes.
@@ -114,6 +120,21 @@ export function RoomTimeline({
     document.addEventListener("visibilitychange", markRead);
     return () => document.removeEventListener("visibilitychange", markRead);
   }, [client, path, lastSeq]);
+
+  const hasFocusedMessage = Boolean(
+    focusMessageId && messages.some((entry) => entry.id === focusMessageId),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scroll a message selected from Work into view.
+  useEffect(() => {
+    if (!focusMessageId || !hasFocusedMessage || !scroll.current) return;
+    const target = scroll.current.querySelector(
+      `[data-message-id="${CSS.escape(focusMessageId)}"]`,
+    );
+    if (target instanceof HTMLElement) {
+      follow.current = false;
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [focusMessageId, hasFocusedMessage]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Follow incoming content in the timeline DOM.
   useEffect(() => {
@@ -212,25 +233,40 @@ export function RoomTimeline({
           </div>
           {visibleMessages.map((message) => {
             const isAgent = message.authorKind === "agent";
-            const isRunning = Boolean(message.linkedThreadId && !message.linkedRunId);
+            const isSystem = message.authorKind === "system";
+            const isRunning = Boolean(isAgent && message.linkedThreadId && !message.linkedRunId);
             const isPersonal =
               isAgent && isPersonalByok(agents.find((agent) => agent.id === message.authorId));
             return (
               <article
-                className={`${styles["rooms-message"]} ${isAgent ? styles["rooms-agent-card"] : ""}`}
+                className={`${styles["rooms-message"]} ${isAgent || isSystem ? styles["rooms-agent-card"] : ""}`}
                 key={message.id}
+                data-message-id={message.id}
+                data-focused={focusMessageId === message.id ? "true" : undefined}
               >
                 <span
-                  className={`${styles["rooms-avatar"]} ${isAgent ? styles["rooms-agent-avatar"] : ""}`}
+                  className={`${styles["rooms-avatar"]} ${isAgent || isSystem ? styles["rooms-agent-avatar"] : ""}`}
                 >
-                  {isAgent ? <Bot size={17} /> : message.authorNameSnapshot.slice(0, 1)}
+                  {isSystem ? (
+                    <GitBranch size={17} />
+                  ) : isAgent ? (
+                    <Bot size={17} />
+                  ) : (
+                    message.authorNameSnapshot.slice(0, 1)
+                  )}
                 </span>
                 <div className={styles["rooms-message-content"]}>
                   <div className={styles["rooms-message-meta"]}>
                     <strong>{message.authorNameSnapshot}</strong>
-                    {isAgent && (
+                    {(isAgent || isSystem) && (
                       <span className={styles["rooms-badge"]}>
-                        {isRunning ? gt`In progress` : isPersonal ? gt`Personal BYOK` : gt`Agent`}
+                        {isSystem
+                          ? gt`Worktree`
+                          : isRunning
+                            ? gt`In progress`
+                            : isPersonal
+                              ? gt`Personal BYOK`
+                              : gt`Agent`}
                       </span>
                     )}
                     <time dateTime={message.createdAt}>

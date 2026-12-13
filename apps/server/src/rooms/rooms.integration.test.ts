@@ -162,6 +162,7 @@ it("connects invited members, enforces own-agent boundaries, streams chat and ag
   const sent = () =>
     commands.flatMap(({ command }) => (command.type === "message.dispatch" ? [command] : []));
   const orchestrator = Layer.succeed(Orchestrator.OrchestratorV2, {
+    getThreadShell: () => Effect.succeed(null),
     streamStoredEventsFrom: () =>
       Stream.make({
         event: {

@@ -16,7 +16,6 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
-import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -24,13 +23,13 @@ import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ProviderInstanceRegistry } from "../provider/ProviderInstanceRegistry.ts";
 import { makeRoomsAgentDispatcher } from "./RoomsAgentDispatcher.ts";
 import { hashToken, makeRoomPrincipalResolver } from "./RoomsAuth.ts";
+import { RoomError } from "./RoomsError.ts";
+import { makeRoomsIssueThreads } from "./RoomsIssueThreads.ts";
 import { makeRoomsPeerAgents } from "./RoomsPeerAgents.ts";
 import { makeRoomsStore, now } from "./RoomsStore.ts";
+import { makeRoomsWork } from "./RoomsWork.ts";
 
-export class RoomError extends Schema.TaggedError<RoomError>()("RoomError", {
-  status: Schema.Number,
-  message: Schema.String,
-}) {}
+export { RoomError };
 
 const make = Effect.gen(function* () {
   const store = yield* makeRoomsStore;
@@ -42,6 +41,7 @@ const make = Effect.gen(function* () {
   const publish = (event: RoomStreamEvent) => PubSub.publish(events, event).pipe(Effect.asVoid);
   const peers = yield* makeRoomsPeerAgents;
   const dispatch = yield* makeRoomsAgentDispatcher(store, publish, peers);
+  const work = yield* makeRoomsWork(store);
   const { sql } = store;
 
   const providers = Effect.gen(function* () {
@@ -62,6 +62,8 @@ const make = Effect.gen(function* () {
     );
     return entries.filter((entry) => entry !== undefined);
   });
+
+  const issueThreads = yield* makeRoomsIssueThreads(store, publish, providers, scope);
 
   const createRoom = (subject: string, input: typeof RoomCreate.Type) =>
     sql.withTransaction(
@@ -384,6 +386,9 @@ const make = Effect.gen(function* () {
     deleteAgent,
     post,
     stream,
+    startIssueThread: issueThreads.start,
+    listIssueThreads: issueThreads.list,
+    workSnapshot: work.snapshot,
   };
 });
 

@@ -4,14 +4,18 @@ import {
   RoomAgent,
   RoomAgentCreate,
   RoomInviteCreate,
+  RoomIssueThreadCreate,
   RoomMessageCreate,
   RoomStreamEvent,
+  RoomWorkSnapshot,
 } from "./rooms.ts";
 
 const isRoomInviteCreate = Schema.is(RoomInviteCreate);
 const isRoomAgentCreate = Schema.is(RoomAgentCreate);
 const isRoomAgent = Schema.is(RoomAgent);
 const isRoomMessageCreate = Schema.is(RoomMessageCreate);
+const isRoomIssueThreadCreate = Schema.is(RoomIssueThreadCreate);
+const isRoomWorkSnapshot = Schema.is(RoomWorkSnapshot);
 const streamEventJson = Schema.fromJsonString(RoomStreamEvent);
 const encodeStreamEvent = Schema.encodeSync(streamEventJson);
 const decodeStreamEvent = Schema.decodeSync(streamEventJson);
@@ -59,4 +63,34 @@ it("validates invite roles, agent sources, ownership, messages and stream events
     delta: "hey",
   } as const;
   expect(decodeStreamEvent(encodeStreamEvent(event))).toEqual(event);
+  expect(
+    isRoomIssueThreadCreate({
+      clientRequestId: "req-1",
+      channelId: "chan-1",
+      issueUrl: "https://github.com/benwilliams0540/t3code/issues/67",
+      providerInstanceId: "codex",
+      model: "gpt-5.1-codex",
+    }),
+  ).toBe(true);
+  expect(
+    isRoomIssueThreadCreate({
+      clientRequestId: "req-1",
+      channelId: "chan-1",
+      issueUrl: "https://github.com/benwilliams0540/t3code/issues/67",
+      providerInstanceId: "codex",
+      model: "gpt-5.1-codex",
+      runtimeMode: "full_access",
+    }),
+  ).toBe(false);
+  expect(
+    isRoomWorkSnapshot({
+      checkedAt: "2026-12-13T10:00:00.000Z",
+      items: [],
+      needsYou: {
+        availability: "unavailable",
+        unavailableReason: "Host offline",
+        items: [],
+      },
+    }),
+  ).toBe(true);
 });

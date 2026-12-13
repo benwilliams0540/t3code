@@ -176,3 +176,120 @@ export const RoomPeerProvider = S.Struct({
     }),
   ),
 });
+
+export const RoomIssueThreadRuntimeMode = S.Literals([
+  "approval_required",
+  "auto_accept_edits",
+  "auto",
+]);
+export const RoomIssueThreadCreate = S.Struct({
+  clientRequestId: text,
+  channelId: text,
+  issueUrl: S.String.check(S.isMinLength(1), S.isMaxLength(2048)),
+  issueTitle: S.optional(S.String.check(S.isMaxLength(256))),
+  projectId: S.optional(text),
+  baseRef: S.optional(text),
+  branch: S.optional(text),
+  providerInstanceId: text,
+  model: text,
+  runtimeMode: S.optional(RoomIssueThreadRuntimeMode),
+  prompt: S.optional(S.String.check(S.isMaxLength(8000))),
+});
+export const RoomIssueThreadStatus = S.Literals([
+  "starting",
+  "preparing",
+  "running",
+  "waiting",
+  "idle",
+  "completed",
+  "failed",
+]);
+export const RoomIssueThread = S.Struct({
+  id: text,
+  roomId: text,
+  channelId: text,
+  projectId: text,
+  targetHost: S.Literals(["local"]),
+  issueUrl: S.String,
+  issueScope: text,
+  issueKey: text,
+  issueDisplayKey: text,
+  issueTitle: text,
+  status: RoomIssueThreadStatus,
+  roomMessageId: S.NullOr(text),
+  threadId: S.NullOr(text),
+  environmentId: S.NullOr(text),
+  branch: S.NullOr(text),
+  worktreePath: S.NullOr(S.String),
+  prUrl: S.NullOr(S.String),
+  prNumber: S.NullOr(seq),
+  prState: S.NullOr(text),
+  resumed: S.optional(S.Boolean),
+  createdAt: text,
+  updatedAt: text,
+});
+
+export const RoomWorkStatus = S.Literals([
+  "preparing",
+  "queued",
+  "running",
+  "waiting",
+  "completed",
+  "failed",
+  "unavailable",
+]);
+export const RoomWorkItem = S.Struct({
+  id: text,
+  kind: S.Literals(["issue_thread", "agent_turn"]),
+  channelId: text,
+  channelName: text,
+  messageId: S.NullOr(text),
+  title: text,
+  agentHandle: S.NullOr(slug),
+  agentDisplayName: S.NullOr(text),
+  status: RoomWorkStatus,
+  sharedWaitingSummary: S.NullOr(text),
+  issueUrl: S.NullOr(S.String),
+  issueDisplayKey: S.NullOr(text),
+  branch: S.NullOr(text),
+  prUrl: S.NullOr(S.String),
+  prNumber: S.NullOr(seq),
+  prState: S.NullOr(text),
+  canOpenThread: S.Boolean,
+  threadId: S.NullOr(text),
+  environmentId: S.NullOr(text),
+  worktreePath: S.NullOr(S.String),
+  updatedAt: text,
+});
+export const RoomNeedsYouAvailability = S.Literals(["live", "stale", "unavailable"]);
+export const RoomNeedsYouItem = S.Struct({
+  id: text,
+  kind: S.Literals(["approval", "input", "plan", "blocked"]),
+  summary: text,
+  title: text,
+  channelId: text,
+  channelName: text,
+  messageId: S.NullOr(text),
+  threadId: text,
+  environmentId: S.NullOr(text),
+  issueUrl: S.NullOr(S.String),
+  createdAt: text,
+});
+export const RoomWorkSnapshot = S.Struct({
+  checkedAt: text,
+  items: S.Array(RoomWorkItem),
+  needsYou: S.Struct({
+    availability: RoomNeedsYouAvailability,
+    unavailableReason: S.NullOr(text),
+    items: S.Array(RoomNeedsYouItem),
+  }),
+});
+
+export type RoomIssueThreadCreate = typeof RoomIssueThreadCreate.Type;
+export type RoomIssueThreadStatus = typeof RoomIssueThreadStatus.Type;
+export type RoomIssueThread = typeof RoomIssueThread.Type;
+export type RoomWorkStatus = typeof RoomWorkStatus.Type;
+export type RoomWorkItem = typeof RoomWorkItem.Type;
+export type RoomNeedsYouAvailability = typeof RoomNeedsYouAvailability.Type;
+export type RoomNeedsYouItem = typeof RoomNeedsYouItem.Type;
+export type RoomWorkSnapshot = typeof RoomWorkSnapshot.Type;
