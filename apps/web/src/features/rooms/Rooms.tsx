@@ -1,5 +1,5 @@
-import { useAtomValue } from "@effect/atom-react";
 import type {
+  EnvironmentId,
   Room,
   RoomAgent,
   RoomChannel,
@@ -7,6 +7,7 @@ import type {
   RoomMember,
   RoomWorkSnapshot,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import { useGT } from "gt-react";
 import {
   Activity,
@@ -21,8 +22,14 @@ import {
 import { useEffect, useState } from "react";
 
 import { useProjects } from "../../state/entities";
-import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
-import { roomClient, type RoomClient } from "./api";
+import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
+import { usePreparedConnection } from "../../state/session";
+import { isRoomsUnsupportedError, roomClient, type RoomClient } from "./api";
+import {
+  readSavedRoomsEnvironmentId,
+  selectRoomsEnvironmentId,
+  writeSavedRoomsEnvironmentId,
+} from "./environmentSelection";
 import { RoomInviteDialog } from "./RoomInviteDialog";
 import { RoomIssueThreadDialog } from "./RoomIssueThreadDialog";
 import { RoomTimeline } from "./RoomTimeline";
@@ -30,7 +37,6 @@ import { RoomWorkPanel } from "./RoomWorkPanel";
 import { deriveWorkViewState } from "./workState";
 import styles from "./rooms.module.css";
 
-const ownerClient = roomClient(true);
 const guestClient = roomClient(false);
 
 type Details = {
@@ -50,86 +56,271 @@ const slug = (value: string) =>
     .replace(/^-|-$/g, "")
     .slice(0, 64);
 
+type DirectoryState = {
+  environmentId: EnvironmentId | null;
+  rooms: Room[];
+  error: string;
+  unsupported: boolean;
+};
+
 export function OwnerRooms({
   roomId,
+  environmentId,
   select,
+  selectEnvironment,
 }: {
   roomId: string | undefined;
-  select: (id?: string) => void;
+  environmentId?: EnvironmentId | undefined;
+  select: (id?: string, environmentId?: EnvironmentId) => void;
+  selectEnvironment?: (environmentId: EnvironmentId) => void;
 }) {
   const gt = useGT();
   const projects = useProjects();
-  const environmentId = useAtomValue(primaryEnvironmentIdAtom);
-  const [rooms, setRooms] = useState<Room[]>([]);
-  const [error, setError] = useState("");
+  const { isReady, environments } = useEnvironments();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const [savedEnvironmentId, setSavedEnvironmentId] = useState<EnvironmentId | null>(
+    readSavedRoomsEnvironmentId,
+  );
+  const activeEnvironmentId = selectRoomsEnvironmentId({
+    requestedEnvironmentId: environmentId,
+    savedEnvironmentId,
+    primaryEnvironmentId,
+    environments: environments.map((entry) => ({
+      environmentId: entry.environmentId,
+      connected: entry.connection.phase === "connected",
+    })),
+  });
+  const selectedEnvironment =
+    environments.find((entry) => entry.environmentId === activeEnvironmentId) ?? null;
+  const preparedConnection = usePreparedConnection(activeEnvironmentId);
+  const isConnected =
+    Option.isSome(preparedConnection) ||
+    (environments.length === 0 && isReady && activeEnvironmentId === primaryEnvironmentId);
+  const ownerClient = roomClient(
+    activeEnvironmentId ? { mode: "owner", environmentId: activeEnvironmentId } : true,
+  );
+  const [directory, setDirectory] = useState<DirectoryState>({
+    environmentId: activeEnvironmentId,
+    rooms: [],
+    error: "",
+    unsupported: false,
+  });
+  const currentDirectory =
+    directory.environmentId === activeEnvironmentId
+      ? directory
+      : { environmentId: activeEnvironmentId, rooms: [], error: "", unsupported: false };
+
+  const switchEnvironment = (nextEnvironmentId: EnvironmentId) => {
+    writeSavedRoomsEnvironmentId(nextEnvironmentId);
+    setSavedEnvironmentId(nextEnvironmentId);
+    selectEnvironment?.(nextEnvironmentId);
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load the room directory while mounted.
   useEffect(() => {
+    if (roomId || !isConnected) return;
     let active = true;
     void ownerClient
       .json<Room[]>("")
       .then((result) => {
-        if (active) setRooms(result);
+        if (active) {
+          setDirectory({
+            environmentId: activeEnvironmentId,
+            rooms: result,
+            error: "",
+            unsupported: false,
+          });
+        }
       })
       .catch((cause) => {
-        if (active) setError(errorText(cause));
+        if (!active) return;
+        if (isRoomsUnsupportedError(cause)) {
+          setDirectory({
+            environmentId: activeEnvironmentId,
+            rooms: [],
+            error: "",
+            unsupported: true,
+          });
+          return;
+        }
+        setDirectory({
+          environmentId: activeEnvironmentId,
+          rooms: [],
+          error: errorText(cause),
+          unsupported: false,
+        });
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [activeEnvironmentId, isConnected, ownerClient, roomId]);
+
+  const connectionWaiting =
+    !isReady ||
+    selectedEnvironment?.connection.phase === "connecting" ||
+    selectedEnvironment?.connection.phase === "reconnecting";
 
   if (roomId) {
-    return <RoomView key={roomId} id={roomId} client={ownerClient} back={() => select()} />;
+    if (!isConnected) {
+      return (
+        <section className={`${styles["rooms"]} ${styles["rooms-directory"]}`}>
+          <p>
+            {connectionWaiting
+              ? gt`Connecting…`
+              : gt`${selectedEnvironment?.label ?? gt`Environment`} is not connected.`}
+          </p>
+          <button
+            className={styles["rooms-quiet"]}
+            onClick={() => select(undefined, activeEnvironmentId ?? undefined)}
+          >
+            <ArrowLeft size={15} /> {gt`All rooms`}
+          </button>
+        </section>
+      );
+    }
+    return (
+      <RoomView
+        key={`${activeEnvironmentId ?? "primary"}:${roomId}`}
+        id={roomId}
+        client={ownerClient}
+        environmentId={activeEnvironmentId}
+        environmentLabel={selectedEnvironment?.label}
+        back={() => select(undefined, activeEnvironmentId ?? undefined)}
+      />
+    );
   }
+
+  const labelCounts = new Map<string, number>();
+  for (const entry of environments) {
+    labelCounts.set(entry.label, (labelCounts.get(entry.label) ?? 0) + 1);
+  }
+  const otherConnectedEnvironments = environments.filter(
+    (entry) =>
+      entry.environmentId !== activeEnvironmentId && entry.connection.phase === "connected",
+  );
+  const environmentProjects = projects.filter(
+    (project) => project.environmentId === activeEnvironmentId,
+  );
 
   return (
     <section className={`${styles["rooms"]} ${styles["rooms-directory"]}`}>
       <MessagesSquare size={28} />
       <h1>{gt`Rooms`}</h1>
-      {error && <p role="alert">{error}</p>}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          const fields = new FormData(event.currentTarget);
-          const name = String(fields.get("name")).trim();
-          const projectId = String(fields.get("projectId") ?? "");
-          void ownerClient
-            .json<Room>("", "POST", { name, slug: slug(name), ...(projectId && { projectId }) })
-            .then((room) => {
-              setRooms((current) => [...current, room]);
-              select(room.id);
-            })
-            .catch((cause) => setError(errorText(cause)));
-        }}
-      >
-        <label>
-          {gt`Room name`}
-          <input name="name" placeholder={gt`ThreadSpace HQ`} required maxLength={256} />
-        </label>
-        <label>
-          {gt`Project`}
-          <select name="projectId">
-            <option value="">{gt`Chat only`}</option>
-            {projects
-              .filter((project) => project.environmentId === environmentId)
-              .map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.title}
+      {environments.length > 1 && (
+        <label className={styles["rooms-env-picker"]}>
+          {gt`Environment`}
+          <select
+            aria-label={gt`Environment`}
+            value={activeEnvironmentId ?? ""}
+            onChange={(event) => {
+              const nextId = event.currentTarget.value as EnvironmentId;
+              if (nextId) switchEnvironment(nextId);
+            }}
+          >
+            {environments.map((entry) => {
+              const duplicate = (labelCounts.get(entry.label) ?? 0) > 1;
+              const hostSuffix = duplicate && entry.displayUrl ? ` · ${entry.displayUrl}` : "";
+              const statusSuffix =
+                entry.connection.phase === "connected" ? "" : ` (${entry.connection.phase})`;
+              return (
+                <option key={entry.environmentId} value={entry.environmentId}>
+                  {`${entry.label}${hostSuffix}${statusSuffix}`}
                 </option>
-              ))}
+              );
+            })}
           </select>
         </label>
-        <button className={styles["rooms-primary"]}>
-          <Plus size={16} /> {gt`Create room`}
-        </button>
-      </form>
-      {rooms.map((room) => (
-        <button key={room.id} onClick={() => select(room.id)}>
-          <MessagesSquare size={16} />
-          {room.name}
-        </button>
-      ))}
+      )}
+      {!isConnected ? (
+        <p>
+          {connectionWaiting
+            ? gt`Connecting…`
+            : gt`${selectedEnvironment?.label ?? gt`Environment`} is not connected.`}
+        </p>
+      ) : currentDirectory.unsupported ? (
+        <>
+          <p>
+            {gt`Rooms is not supported on ${selectedEnvironment?.label ?? gt`this environment`}.`}
+          </p>
+          {otherConnectedEnvironments.length > 0 && (
+            <div className={styles["rooms-env-switches"]}>
+              {otherConnectedEnvironments.map((entry) => (
+                <button
+                  key={entry.environmentId}
+                  type="button"
+                  onClick={() => switchEnvironment(entry.environmentId)}
+                >
+                  {gt`Use ${entry.label}`}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          {currentDirectory.error && <p role="alert">{currentDirectory.error}</p>}
+          <form
+            key={activeEnvironmentId ?? "primary"}
+            onSubmit={(event) => {
+              event.preventDefault();
+              const fields = new FormData(event.currentTarget);
+              const name = String(fields.get("name")).trim();
+              const projectId = String(fields.get("projectId") ?? "");
+              void ownerClient
+                .json<Room>("", "POST", {
+                  name,
+                  slug: slug(name),
+                  ...(projectId && { projectId }),
+                })
+                .then((room) => {
+                  setDirectory((current) => ({
+                    environmentId: activeEnvironmentId,
+                    rooms:
+                      current.environmentId === activeEnvironmentId
+                        ? [...current.rooms, room]
+                        : [room],
+                    error: "",
+                    unsupported: false,
+                  }));
+                  select(room.id, activeEnvironmentId ?? undefined);
+                })
+                .catch((cause) =>
+                  setDirectory((current) => ({
+                    environmentId: activeEnvironmentId,
+                    rooms: current.environmentId === activeEnvironmentId ? current.rooms : [],
+                    error: isRoomsUnsupportedError(cause) ? "" : errorText(cause),
+                    unsupported: isRoomsUnsupportedError(cause),
+                  })),
+                );
+            }}
+          >
+            <label>
+              {gt`Room name`}
+              <input name="name" placeholder={gt`ThreadSpace HQ`} required maxLength={256} />
+            </label>
+            <label>
+              {gt`Project`}
+              <select name="projectId">
+                <option value="">{gt`Chat only`}</option>
+                {environmentProjects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className={styles["rooms-primary"]}>
+              <Plus size={16} /> {gt`Create room`}
+            </button>
+          </form>
+          {currentDirectory.rooms.map((room) => (
+            <button key={room.id} onClick={() => select(room.id, activeEnvironmentId ?? undefined)}>
+              <MessagesSquare size={16} />
+              {room.name}
+            </button>
+          ))}
+        </>
+      )}
     </section>
   );
 }
@@ -193,7 +384,19 @@ export function GuestRoom({ roomId }: { roomId: string }) {
   );
 }
 
-function RoomView({ id, client, back }: { id: string; client: RoomClient; back?: () => void }) {
+function RoomView({
+  id,
+  client,
+  environmentId,
+  environmentLabel,
+  back,
+}: {
+  id: string;
+  client: RoomClient;
+  environmentId?: EnvironmentId | null | undefined;
+  environmentLabel?: string | undefined;
+  back?: () => void;
+}) {
   const gt = useGT();
   const projects = useProjects();
   const [details, setDetails] = useState<Details>();
@@ -201,6 +404,7 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
   const [selected, setSelected] = useState<string>();
   const [focusMessageId, setFocusMessageId] = useState<string>();
   const [error, setError] = useState("");
+  const [unsupported, setUnsupported] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [issueDialogOpen, setIssueDialogOpen] = useState(false);
   const [workOpen, setWorkOpen] = useState(false);
@@ -271,13 +475,28 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
   useEffect(() => {
     void Promise.resolve()
       .then(refresh)
-      .catch((cause) => setError(errorText(cause)));
+      .catch((cause) => {
+        if (isRoomsUnsupportedError(cause)) {
+          setUnsupported(true);
+          setError("");
+          return;
+        }
+        setError(errorText(cause));
+      });
   }, [refresh]);
 
   if (!details || !people) {
+    const statusText = unsupported
+      ? gt`Rooms is not supported on ${environmentLabel ?? gt`this environment`}.`
+      : error || gt`Loading room…`;
     return (
       <main className={`${styles["rooms"]} ${styles["rooms-directory"]}`}>
-        {error || gt`Loading room…`}
+        <p>{statusText}</p>
+        {(unsupported || error) && back && (
+          <button className={styles["rooms-quiet"]} onClick={back}>
+            <ArrowLeft size={15} /> {gt`All rooms`}
+          </button>
+        )}
       </main>
     );
   }
@@ -288,7 +507,10 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
   const canManage = member.role === "owner" || member.role === "admin";
   const isOwner = Boolean(back) && member.role === "owner";
   const linkedProject = room.projectId
-    ? projects.find((entry) => entry.id === room.projectId)
+    ? projects.find(
+        (entry) =>
+          entry.id === room.projectId && (!environmentId || entry.environmentId === environmentId),
+      )
     : undefined;
   const projectTitle = linkedProject?.title ?? room.projectId ?? gt`No project`;
   const workViewState = deriveWorkViewState({
@@ -308,7 +530,7 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
       : agent.sourceKind === "byok_openai"
         ? gt`OpenAI API`
         : agent.sourceKind === "local_provider"
-          ? gt`Local T3`
+          ? (environmentLabel ?? gt`Local T3`)
           : (agent.environmentId ?? gt`Linked machine`);
 
   return (
@@ -459,6 +681,7 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
             snapshot={workSnapshot}
             viewState={workViewState}
             owner={isOwner}
+            environmentId={environmentId}
             hasPeerAgents={activeAgents.some(
               (agent) => agent.sourceKind === "peer_provider" && agent.ownerMemberId === member.id,
             )}
@@ -487,6 +710,7 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
             member={member}
             refresh={refresh}
             owner={Boolean(back)}
+            environmentId={environmentId}
             focusMessageId={focusMessageId}
             onConnectionChange={setStreamConnected}
           />
@@ -499,6 +723,7 @@ function RoomView({ id, client, back }: { id: string; client: RoomClient; back?:
           room={room}
           channel={channel}
           projectTitle={projectTitle}
+          targetHostLabel={environmentLabel}
           onStarted={async () => {
             await refresh();
             setWorkOpen(true);

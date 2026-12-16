@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
-import type { RoomWorkItem, RoomWorkSnapshot } from "@t3tools/contracts";
+import type { EnvironmentId, RoomWorkItem, RoomWorkSnapshot } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { AlertTriangle, ExternalLink, GitBranch, RefreshCw, X } from "lucide-react";
 import { useState } from "react";
@@ -13,6 +13,7 @@ export function RoomWorkPanel({
   snapshot,
   viewState,
   owner,
+  environmentId: hostEnvironmentId,
   hasPeerAgents,
   retrying,
   onRetry,
@@ -22,6 +23,7 @@ export function RoomWorkPanel({
   snapshot: RoomWorkSnapshot | null;
   viewState: DerivedWorkViewState;
   owner: boolean;
+  environmentId?: EnvironmentId | null | undefined;
   /** The viewer runs agents on a linked machine, whose pending approvals this room cannot read. */
   hasPeerAgents: boolean;
   retrying: boolean;
@@ -30,7 +32,8 @@ export function RoomWorkPanel({
   onClose: () => void;
 }) {
   const gt = useGT();
-  const environmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const environmentId = hostEnvironmentId ?? primaryEnvironmentId;
   const [tab, setTab] = useState<"all" | "needs_you">(() =>
     viewState.needsYouStatus === "action_needed" ||
     viewState.needsYouStatus === "stale" ||

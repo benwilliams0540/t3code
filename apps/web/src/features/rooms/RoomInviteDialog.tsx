@@ -3,7 +3,7 @@ import { useGT } from "gt-react";
 import { Bot, Copy, KeyRound, Users, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
-import type { RoomClient } from "./api";
+import { resolveRoomInviteUrl, type RoomClient } from "./api";
 import type { People } from "./Rooms";
 import styles from "./rooms.module.css";
 import { useRoomQuery } from "./useRoomQuery";
@@ -109,11 +109,13 @@ export function RoomInviteDialog({
           ...(days && { expiresAt: new Date(Date.now() + days * 86400000).toISOString() }),
         },
       );
-      const url = new URL(
+      const href = resolveRoomInviteUrl(
         created.path,
-        created.origin ?? new URL(client.address("/"), location.origin),
+        created.origin,
+        client.address("/"),
+        location.origin,
       );
-      setLink(url.href);
+      setLink(href);
       setRevealed(false);
       setCopied(false);
     });
