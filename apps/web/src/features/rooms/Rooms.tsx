@@ -2,6 +2,7 @@ import type {
   EnvironmentId,
   Room,
   RoomAgent,
+  RoomAuthLogoutResult,
   RoomAuthSession,
   RoomAuthStartResult,
   RoomChannel,
@@ -23,7 +24,7 @@ import {
   Plus,
   UserPlus,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 
 import { useProjects } from "../../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
@@ -53,6 +54,83 @@ type Details = {
 export type People = { members: RoomMember[]; invites: RoomInvite[] };
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export const otherSessionRooms = (rooms: ReadonlyArray<Room>, currentRoomId: string) =>
+  rooms.filter((entry) => entry.id !== currentRoomId);
+
+export const signedOutSession = (current: RoomAuthSession | null): RoomAuthSession => ({
+  workosEnabled: current?.workosEnabled ?? true,
+  user: null,
+  rooms: [],
+});
+
+export async function runGuestLogout(options: {
+  request: (
+    path: string,
+    method: string,
+    body: { roomId: string },
+  ) => Promise<RoomAuthLogoutResult>;
+  roomId: string;
+  onClear: () => void;
+  onNavigate: (url: string) => void;
+}): Promise<void> {
+  const result = await options.request("/auth/logout", "POST", {
+    roomId: options.roomId,
+  });
+  options.onClear();
+  if (result?.logoutUrl) {
+    options.onNavigate(result.logoutUrl);
+  }
+}
+
+export function GuestRecoveryCard({
+  error,
+  otherRooms,
+  onLogout,
+  loggingOut,
+  logoutError,
+}: {
+  error: string;
+  otherRooms: ReadonlyArray<Room>;
+  onLogout?: (() => void) | undefined;
+  loggingOut?: boolean | undefined;
+  logoutError?: string | undefined;
+}) {
+  const gt = useGT();
+  return (
+    <main className={`${styles["rooms"]} ${styles["rooms-claim"]}`}>
+      <div className={styles["rooms-workos-card"]}>
+        <MessagesSquare size={30} />
+        <p role="alert">{error}</p>
+        {otherRooms.length > 0 && (
+          <nav className={styles["rooms-recovery-list"]} aria-label={gt`Rooms`}>
+            {otherRooms.map((entry) => (
+              <a
+                key={entry.id}
+                href={`/room/${encodeURIComponent(entry.id)}`}
+                className={styles["rooms-recovery-link"]}
+              >
+                <MessagesSquare size={16} />
+                {entry.name}
+              </a>
+            ))}
+          </nav>
+        )}
+        {onLogout && (
+          <button
+            type="button"
+            className={styles["rooms-quiet"]}
+            disabled={loggingOut}
+            onClick={onLogout}
+          >
+            <LogOut size={16} /> {gt`Sign out`}
+          </button>
+        )}
+        {logoutError && <p role="alert">{logoutError}</p>}
+      </div>
+    </main>
+  );
+}
 const slug = (value: string) =>
   value
     .toLowerCase()
@@ -329,12 +407,20 @@ export function OwnerRooms({
   );
 }
 
+const GuestAccount = createContext<{
+  authSession: RoomAuthSession;
+  loggingOut: boolean;
+  logoutError: string;
+  onLogout: () => void;
+} | null>(null);
+
 export function GuestRoom({ roomId }: { roomId: string }) {
   const gt = useGT();
   const [invite, setInvite] = useState(() =>
     new URLSearchParams(location.hash.slice(1)).get("invite"),
   );
   const [error, setError] = useState("");
+  const [logoutError, setLogoutError] = useState("");
   const [busy, setBusy] = useState(false);
   const [session, setSession] = useState<RoomAuthSession | null>(null);
   const [sessionError, setSessionError] = useState("");
@@ -352,6 +438,24 @@ export function GuestRoom({ roomId }: { roomId: string }) {
         setSession(next);
       })
       .catch((cause) => setSessionError(errorText(cause)));
+  };
+
+  const handleLogout = () => {
+    setBusy(true);
+    setLogoutError("");
+    void runGuestLogout({
+      request: (path, method, body) => guestClient.json<RoomAuthLogoutResult>(path, method, body),
+      roomId,
+      onClear: () => {
+        setSession((current) => signedOutSession(current));
+        setError("");
+        setLogoutError("");
+        setSessionError("");
+      },
+      onNavigate: (url) => location.assign(url),
+    })
+      .catch((cause) => setLogoutError(errorText(cause)))
+      .finally(() => setBusy(false));
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load auth session on mount.
@@ -374,7 +478,7 @@ export function GuestRoom({ roomId }: { roomId: string }) {
     if (!invite) {
       return (
         <div className={styles["rooms-standalone"]}>
-          <RoomView id={roomId} client={guestClient} />
+          <RoomView key={roomId} id={roomId} client={guestClient} />
         </div>
       );
     }
@@ -430,6 +534,7 @@ export function GuestRoom({ roomId }: { roomId: string }) {
           <h1>{invite ? gt`Join a room` : gt`Sign in`}</h1>
           <p>{gt`Sign in with GitHub, Google, email, or passkey`}</p>
           <button
+            type="button"
             className={styles["rooms-primary"]}
             disabled={busy}
             onClick={() => {
@@ -454,6 +559,8 @@ export function GuestRoom({ roomId }: { roomId: string }) {
     );
   }
 
+  const otherRooms = otherSessionRooms(session.rooms, roomId);
+
   if (invite) {
     return (
       <main className={`${styles["rooms"]} ${styles["rooms-claim"]}`}>
@@ -466,6 +573,7 @@ export function GuestRoom({ roomId }: { roomId: string }) {
             <small>{session.user.email}</small>
           </p>
           <button
+            type="button"
             className={styles["rooms-primary"]}
             disabled={busy}
             onClick={() => {
@@ -489,6 +597,29 @@ export function GuestRoom({ roomId }: { roomId: string }) {
             {gt`Join room`}
           </button>
           {error && <p role="alert">{error}</p>}
+          {otherRooms.length > 0 && (
+            <nav className={styles["rooms-recovery-list"]} aria-label={gt`Rooms`}>
+              {otherRooms.map((entry) => (
+                <a
+                  key={entry.id}
+                  href={`/room/${encodeURIComponent(entry.id)}`}
+                  className={styles["rooms-recovery-link"]}
+                >
+                  <MessagesSquare size={16} />
+                  {entry.name}
+                </a>
+              ))}
+            </nav>
+          )}
+          <button
+            type="button"
+            className={styles["rooms-quiet"]}
+            disabled={busy}
+            onClick={() => void handleLogout()}
+          >
+            <LogOut size={16} /> {gt`Sign out`}
+          </button>
+          {logoutError && <p role="alert">{logoutError}</p>}
         </div>
       </main>
     );
@@ -496,18 +627,11 @@ export function GuestRoom({ roomId }: { roomId: string }) {
 
   return (
     <div className={styles["rooms-standalone"]}>
-      <RoomView
-        id={roomId}
-        client={guestClient}
-        authSession={session}
-        onLogout={() => {
-          setBusy(true);
-          void guestClient
-            .json("/auth/logout", "POST")
-            .then(() => refreshSession())
-            .finally(() => setBusy(false));
-        }}
-      />
+      <GuestAccount
+        value={{ authSession: session, loggingOut: busy, logoutError, onLogout: handleLogout }}
+      >
+        <RoomView key={roomId} id={roomId} client={guestClient} />
+      </GuestAccount>
     </div>
   );
 }
@@ -518,19 +642,17 @@ function RoomView({
   environmentId,
   environmentLabel,
   back,
-  authSession,
-  onLogout,
 }: {
   id: string;
   client: RoomClient;
   environmentId?: EnvironmentId | null | undefined;
   environmentLabel?: string | undefined;
   back?: () => void;
-  authSession?: RoomAuthSession;
-  onLogout?: () => void;
 }) {
   const gt = useGT();
   const projects = useProjects();
+  const guest = useContext(GuestAccount);
+  const { authSession, loggingOut, logoutError, onLogout } = guest ?? {};
   const [details, setDetails] = useState<Details>();
   const [people, setPeople] = useState<People>();
   const [selected, setSelected] = useState<string>();
@@ -573,7 +695,15 @@ function RoomView({
     const [next, roster] = await Promise.all([
       client.json<Details>(base),
       client.json<People>(base + "/people"),
-    ]);
+    ]).catch((cause: unknown) => {
+      if (authSession && errorText(cause) === "Room access denied.") {
+        setError(errorText(cause));
+        setDetails(undefined);
+        setPeople(undefined);
+        setStreamConnected(false);
+      }
+      throw cause;
+    });
     setDetails(next);
     setPeople(roster);
     await refreshWork();
@@ -616,6 +746,18 @@ function RoomView({
         setError(errorText(cause));
       });
   }, [refresh]);
+
+  if (error && authSession?.user) {
+    return (
+      <GuestRecoveryCard
+        error={error}
+        otherRooms={otherSessionRooms(authSession.rooms, id)}
+        onLogout={onLogout}
+        loggingOut={loggingOut}
+        logoutError={logoutError}
+      />
+    );
+  }
 
   if (!details || !people) {
     const statusText = unsupported
@@ -677,21 +819,19 @@ function RoomView({
             <ArrowLeft size={15} /> {gt`All rooms`}
           </button>
         )}
-        {authSession && authSession.rooms.length > 1 && (
+        {authSession && otherSessionRooms(authSession.rooms, id).length > 0 && (
           <>
             <div className={styles["rooms-rail-label"]}>{gt`Rooms`}</div>
             {authSession.rooms.map((entry) => (
-              <button
+              <a
                 key={entry.id}
+                href={`/room/${encodeURIComponent(entry.id)}`}
                 aria-current={entry.id === id ? "page" : undefined}
                 className={styles["rooms-channel"]}
-                onClick={() => {
-                  location.assign(`/room/${encodeURIComponent(entry.id)}`);
-                }}
               >
                 <MessagesSquare size={16} />
                 {entry.name}
-              </button>
+              </a>
             ))}
           </>
         )}
@@ -763,7 +903,13 @@ function RoomView({
                 <small className={styles["rooms-identity-email"]}>{authSession.user.email}</small>
               </div>
               {onLogout && (
-                <button aria-label={gt`Sign out`} onClick={onLogout} style={{ padding: 4 }}>
+                <button
+                  type="button"
+                  aria-label={gt`Sign out`}
+                  disabled={loggingOut}
+                  onClick={onLogout}
+                  style={{ padding: 4 }}
+                >
                   <LogOut size={15} />
                 </button>
               )}
@@ -778,6 +924,11 @@ function RoomView({
             </>
           )}
         </div>
+        {logoutError && (
+          <p className={styles["rooms-error"]} role="alert">
+            {logoutError}
+          </p>
+        )}
       </aside>
       <section className={styles["rooms-main"]}>
         <header className={styles["rooms-header"]}>

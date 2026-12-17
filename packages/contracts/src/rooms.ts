@@ -170,6 +170,10 @@ export const RoomAuthStart = S.Struct({
   roomId: S.optional(text),
   inviteToken: S.optional(S.String.check(S.isMaxLength(512))),
 });
+export const RoomAuthLogoutResult = S.Struct({
+  logoutUrl: S.NullOr(S.String),
+});
+export type RoomAuthLogoutResult = typeof RoomAuthLogoutResult.Type;
 export const RoomAuthStartResult = S.Struct({
   authorizeUrl: S.String,
 });

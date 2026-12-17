@@ -735,11 +735,11 @@ it.effect("upgrades a legacy room_agents table to owner_member_id without losing
 );
 
 it.effect(
-  "applies WorkOS accounts migration 5 cleanly on a database already at migration 4 (RoomIssueThreads)",
+  "applies WorkOS accounts migration 6 cleanly on a database already at migration 4 (RoomIssueThreads)",
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      // Simulate a live fcfdev database already at migrations 1, 3, and 4 (before WorkOS migration 5).
+      // Simulate a live fcfdev database already at migrations 1, 3, and 4 (before WorkOS migration 6).
       yield* sql`CREATE TABLE rooms_schema_migrations (
       id INTEGER PRIMARY KEY,
       name TEXT NOT NULL,
@@ -812,9 +812,9 @@ it.effect(
       (4, 'RoomIssueThreads', '2026-12-16T22:59:59.132Z')`;
       yield* sql`INSERT INTO rooms (id, slug, name, description, owner_subject, created_at)
       VALUES ('r-live', 'threadspace', 'ThreadSpace', '', 'host', '2026-12-16T22:59:59.075Z')`;
-      yield* sql`INSERT INTO room_members (id, room_id, display_name, role, joined_at)
-      VALUES ('m-host', 'r-live', 'Host', 'owner', '2026-12-16T22:59:59.075Z'),
-             ('m-ben', 'r-live', 'Ben', 'member', '2026-12-16T23:00:00.000Z')`;
+      yield* sql`INSERT INTO room_members (id, room_id, display_name, role, joined_at, session_token_hash)
+      VALUES ('m-host', 'r-live', 'Host', 'owner', '2026-12-16T22:59:59.075Z', NULL),
+             ('m-ben', 'r-live', 'Ben', 'member', '2026-12-16T23:00:00.000Z', 'legacy-hash')`;
 
       yield* ensureRoomsSchema;
 
@@ -824,7 +824,7 @@ it.effect(
         { id: 1, name: "RoomsBaseSchema" },
         { id: 3, name: "RoomAgentsOwnerMemberId" },
         { id: 4, name: "RoomIssueThreads" },
-        { id: 5, name: "RoomsWorkOsAccounts" },
+        { id: 6, name: "RoomsWorkOsAccounts" },
       ]);
       const members = yield* sql<{ id: string; displayName: string; userId: string | null }>`
       SELECT id, display_name AS displayName, user_id AS userId FROM room_members ORDER BY id`;
@@ -832,6 +832,11 @@ it.effect(
         { id: "m-ben", displayName: "Ben", userId: null },
         { id: "m-host", displayName: "Host", userId: null },
       ]);
+      yield* ensureRoomsSchema;
+      expect(
+        yield* sql`SELECT id FROM room_members WHERE session_token_hash = 'legacy-hash'`,
+      ).toEqual([{ id: "m-ben" }]);
+      expect(yield* sql`PRAGMA foreign_key_check`).toEqual([]);
       const tables = yield* sql<{ name: string }>`
       SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('room_users', 'room_user_sessions', 'room_issue_threads') ORDER BY name`;
       expect(tables.map((row) => row.name)).toEqual([
@@ -842,10 +847,183 @@ it.effect(
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect.each(["RoomMemberPeerLinks", "RoomsWorkOsAccounts"])(
+  "upgrades migration 5 (%s) without losing data and leaves id 5 free for MON-28 coexistence",
+  (migration) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE rooms_schema_migrations (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at TEXT NOT NULL
+      )`;
+      yield* sql`CREATE TABLE rooms (
+        id TEXT PRIMARY KEY,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL,
+        owner_subject TEXT NOT NULL,
+        project_id TEXT,
+        visibility TEXT NOT NULL DEFAULT 'invite_only',
+        created_at TEXT NOT NULL,
+        archived_at TEXT
+      )`;
+      yield* sql`CREATE TABLE room_members (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL REFERENCES rooms(id),
+        display_name TEXT NOT NULL,
+        avatar_color TEXT,
+        role TEXT NOT NULL,
+        session_token_hash TEXT UNIQUE,
+        invited_by TEXT,
+        joined_at TEXT NOT NULL,
+        revoked_at TEXT
+        ${sql.literal(migration === "RoomsWorkOsAccounts" ? ", user_id TEXT REFERENCES room_users(id)" : "")}
+      )`;
+      yield* sql`CREATE TABLE room_channels (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL REFERENCES rooms(id),
+        slug TEXT NOT NULL,
+        name TEXT NOT NULL,
+        topic TEXT NOT NULL,
+        default_agent_id TEXT,
+        position INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        archived_at TEXT,
+        UNIQUE (room_id, slug)
+      )`;
+      yield* sql`CREATE TABLE room_issue_threads (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL REFERENCES rooms(id),
+        channel_id TEXT NOT NULL REFERENCES room_channels(id),
+        created_by_member_id TEXT NOT NULL REFERENCES room_members(id),
+        client_request_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        target_host TEXT NOT NULL DEFAULT 'local',
+        issue_tracker TEXT NOT NULL,
+        issue_host TEXT NOT NULL,
+        issue_scope TEXT NOT NULL,
+        issue_key TEXT NOT NULL,
+        issue_url TEXT NOT NULL,
+        issue_title TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        command_id TEXT NOT NULL,
+        branch TEXT,
+        worktree_path TEXT,
+        pr_url TEXT,
+        pr_number INTEGER,
+        pr_state TEXT,
+        room_message_id TEXT,
+        status TEXT NOT NULL DEFAULT 'starting',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (room_id, created_by_member_id, client_request_id)
+      )`;
+      yield* sql`INSERT INTO rooms_schema_migrations VALUES
+        (1, 'RoomsBaseSchema', '2026-12-16T22:59:59.075Z'),
+        (3, 'RoomAgentsOwnerMemberId', '2026-12-16T22:59:59.127Z'),
+        (4, 'RoomIssueThreads', '2026-12-16T22:59:59.132Z'),
+        (5, ${migration}, 'preview')`;
+      yield* sql`INSERT INTO rooms (id, slug, name, description, owner_subject, created_at)
+        VALUES ('r-live', 'threadspace', 'ThreadSpace', '', 'host', '2026-12-16T22:59:59.075Z')`;
+      yield* sql`INSERT INTO room_channels (id, room_id, slug, name, topic, position, created_at)
+        VALUES ('c-gen', 'r-live', 'general', 'general', '', 0, '2026-12-16T22:59:59.075Z')`;
+      if (migration === "RoomsWorkOsAccounts") {
+        yield* sql`CREATE TABLE room_users (
+          id TEXT PRIMARY KEY,
+          workos_user_id TEXT NOT NULL UNIQUE,
+          email TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          avatar_url TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )`;
+        yield* sql`CREATE TABLE room_user_sessions (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES room_users(id),
+          token_hash TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          revoked_at TEXT
+        )`;
+        yield* sql`INSERT INTO room_users VALUES
+          ('u-moe', 'workos-moe', 'moe@example.com', 'Moe', NULL, 'preview', 'preview')`;
+        yield* sql`INSERT INTO room_user_sessions VALUES
+          ('preview', 'u-moe', 'preview-hash', 'preview', '2099-01-01T00:00:00.000Z', NULL)`;
+        yield* sql`INSERT INTO room_members (id, room_id, display_name, role, joined_at, session_token_hash, user_id) VALUES
+          ('m-ben', 'r-live', 'Ben', 'member', '2026-12-16T23:00:00.000Z', 'legacy-hash', NULL),
+          ('m-moe', 'r-live', 'Moe', 'member', '2026-12-16T23:01:00.000Z', NULL, 'u-moe')`;
+      } else {
+        yield* sql`CREATE TABLE room_member_peer_links (
+          id TEXT PRIMARY KEY,
+          member_id TEXT NOT NULL
+        )`;
+        yield* sql`INSERT INTO room_member_peer_links VALUES ('link-1', 'm-ben')`;
+        yield* sql`INSERT INTO room_members (id, room_id, display_name, role, joined_at, session_token_hash) VALUES
+          ('m-ben', 'r-live', 'Ben', 'member', '2026-12-16T23:00:00.000Z', 'legacy-hash')`;
+      }
+      yield* sql`INSERT INTO room_issue_threads (
+        id, room_id, channel_id, created_by_member_id, client_request_id, project_id,
+        issue_tracker, issue_host, issue_scope, issue_key, issue_url, issue_title,
+        thread_id, command_id, created_at, updated_at
+      ) VALUES (
+        'it-1', 'r-live', 'c-gen', 'm-ben', 'req-1', 'proj-1',
+        'github', 'github.com', 'benwilliams0540/t3code', '68',
+        'https://github.com/benwilliams0540/t3code/pull/68', 'PR68',
+        'thread-1', 'cmd-1', '2026-12-16T23:00:00.000Z', '2026-12-16T23:00:00.000Z'
+      )`;
+
+      yield* ensureRoomsSchema;
+      yield* ensureRoomsSchema;
+
+      expect(yield* sql`SELECT id, name FROM rooms_schema_migrations ORDER BY id`).toEqual([
+        { id: 1, name: "RoomsBaseSchema" },
+        { id: 3, name: "RoomAgentsOwnerMemberId" },
+        { id: 4, name: "RoomIssueThreads" },
+        ...(migration === "RoomMemberPeerLinks" ? [{ id: 5, name: migration }] : []),
+        { id: 6, name: "RoomsWorkOsAccounts" },
+      ]);
+      expect(
+        yield* sql`SELECT id FROM room_members WHERE session_token_hash = 'legacy-hash'`,
+      ).toEqual([{ id: "m-ben" }]);
+      expect(yield* sql`SELECT id, issue_key FROM room_issue_threads`).toEqual([
+        { id: "it-1", issue_key: "68" },
+      ]);
+      if (migration === "RoomMemberPeerLinks") {
+        expect(yield* sql`SELECT id, member_id FROM room_member_peer_links`).toEqual([
+          { id: "link-1", member_id: "m-ben" },
+        ]);
+      } else {
+        expect(
+          yield* sql`SELECT id, workos_session_id, checked_at FROM room_user_sessions`,
+        ).toEqual([{ id: "preview", workos_session_id: null, checked_at: null }]);
+        expect(yield* sql`SELECT id, user_id FROM room_members WHERE id = 'm-moe'`).toEqual([
+          { id: "m-moe", user_id: "u-moe" },
+        ]);
+        // Slot 5 is now free for MON-28's RoomMemberPeerLinks migration on the same startup.
+        yield* sql`INSERT INTO rooms_schema_migrations (id, name, applied_at)
+          VALUES (5, 'RoomMemberPeerLinks', '2026-12-17T00:00:00.000Z')`;
+        yield* ensureRoomsSchema;
+        expect(
+          yield* sql`SELECT id, name FROM rooms_schema_migrations WHERE id >= 5 ORDER BY id`,
+        ).toEqual([
+          { id: 5, name: "RoomMemberPeerLinks" },
+          { id: 6, name: "RoomsWorkOsAccounts" },
+        ]);
+      }
+      expect(yield* sql`PRAGMA foreign_key_check`).toEqual([]);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it("supports env-gated WorkOS AuthKit sign-in, multi-room switching, per-room revocation, and logout", async () => {
-  process.env.T3_ROOMS_WORKOS_CLIENT_ID = "client_test_123";
-  process.env.T3_ROOMS_WORKOS_API_KEY = "sk_test_123";
-  process.env.T3_ROOMS_WORKOS_REDIRECT_URI = "https://rooms.test/api/rooms/auth/callback";
+  vi.stubEnv("T3_ROOMS_WORKOS_CLIENT_ID", "client_test_123");
+  vi.stubEnv("T3_ROOMS_WORKOS_API_KEY", "sk_test_123");
+  const redirectUri = "https://rooms.test/api/rooms/auth/callback";
+  vi.stubEnv("T3_ROOMS_WORKOS_REDIRECT_URI", redirectUri);
+  vi.stubEnv("T3_ROOMS_WORKOS_API_BASE_URL", "https://api.workos.com");
+  vi.stubEnv("WORKOS_CLIENT_ID", undefined);
+  vi.stubEnv("WORKOS_API_KEY", undefined);
+  vi.stubEnv("WORKOS_REDIRECT_URI", undefined);
 
   const peers = Layer.succeed(PeerLinks, {
     enabled: Effect.succeed(false),
@@ -870,6 +1048,16 @@ it("supports env-gated WorkOS AuthKit sign-in, multi-room switching, per-room re
   const app = HttpRouter.toWebHandler(
     Layer.mergeAll(
       RoomsHttp.layer,
+      HttpRouter.add(
+        "POST",
+        "/test-toggle-archive",
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE rooms SET archived_at = CASE WHEN archived_at IS NULL THEN 'archived' END`;
+          const [row] = yield* sql<{ n: number }>`SELECT count(*) AS n FROM room_user_sessions`;
+          return yield* HttpServerResponse.json(row);
+        }).pipe(Effect.orDie),
+      ).pipe(HttpRouter.provideRequest(SqlitePersistence.layerMemory)),
       Layer.mergeAll(login, ownerGate("/ws"), ownerGate("/mcp")).pipe(
         HttpRouter.provideRequest(environments),
       ),
@@ -883,12 +1071,37 @@ it("supports env-gated WorkOS AuthKit sign-in, multi-room switching, per-room re
   );
 
   const authRequests: Array<Record<string, unknown>> = [];
+  let sessionMode: "active" | "missing" | "revoked" | "unavailable" = "active";
+  let sessionExpiresAt = "2099-01-01T00:00:00Z";
+  const sid = "session_test";
+  const claims = Buffer.from(JSON.stringify({ sid, sub: "user_workos_1" })).toString("base64url");
   const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.startsWith("https://api.workos.com/user_management/users/user_workos_1/sessions")) {
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk_test_123");
+      if (sessionMode === "unavailable") {
+        return new Response("upstream unavailable", { status: 500 });
+      }
+      return Response.json({
+        data:
+          sessionMode === "missing"
+            ? []
+            : [
+                {
+                  id: sid,
+                  status: sessionMode,
+                  user_id: "user_workos_1",
+                  expires_at: sessionExpiresAt,
+                },
+              ],
+        list_metadata: { after: null },
+      });
+    }
     if (url === "https://api.workos.com/user_management/authenticate") {
       authRequests.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
       return new Response(
         JSON.stringify({
+          access_token: `header.${claims}.signature`,
           user: {
             id: "user_workos_1",
             email: "moe@example.com",
@@ -908,11 +1121,14 @@ it("supports env-gated WorkOS AuthKit sign-in, multi-room switching, per-room re
     method: "GET" | "POST" | "PATCH" | "DELETE" = "GET",
     cookie?: string,
     body?: unknown,
+    host = "rooms.test",
   ) =>
     app.handler(
       new Request(`https://rooms.test${path}`, {
         method,
         headers: {
+          host,
+          "x-forwarded-proto": "https",
           ...(cookie ? { cookie } : {}),
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
@@ -956,6 +1172,18 @@ it("supports env-gated WorkOS AuthKit sign-in, multi-room switching, per-room re
       ).json(),
     );
 
+    // The same browser joined as a different member before AuthKit was enabled.
+    vi.stubEnv("T3_ROOMS_WORKOS_API_KEY", undefined);
+    const legacy = await call("/api/rooms/redeem", "POST", undefined, {
+      token: invite1.token,
+      displayName: "Legacy",
+    });
+    expect(legacy.status).toBe(200);
+    const legacyCookie = legacy.headers.getSetCookie()[0]!.split(";")[0]!;
+    const legacyMemberId = redeemResult(await legacy.json()).memberId;
+    vi.stubEnv("T3_ROOMS_WORKOS_API_KEY", "sk_test_123");
+    expect((await call(`/api/rooms/${room1.id}`, "GET", legacyCookie)).status).toBe(403);
+
     // 2. Anonymous redeem is rejected when WorkOS is enabled.
     const anonRedeem = await call("/api/rooms/redeem", "POST", undefined, {
       token: invite1.token,
@@ -964,6 +1192,12 @@ it("supports env-gated WorkOS AuthKit sign-in, multi-room switching, per-room re
     expect(anonRedeem.status).toBe(401);
 
     // 3. Start AuthKit flow with invite token -> PKCE + signed state cookie.
+    expect((await call("/api/rooms/auth/start", "POST", undefined, {}, "other.test")).status).toBe(
+      400,
+    );
+    vi.stubEnv("T3_ROOMS_WORKOS_REDIRECT_URI", undefined);
+    expect((await call("/api/rooms/auth/start", "POST", undefined, {})).status).toBe(400);
+    vi.stubEnv("T3_ROOMS_WORKOS_REDIRECT_URI", redirectUri);
     const startRes = await call("/api/rooms/auth/start", "POST", undefined, {
       roomId: room1.id,
       inviteToken: invite1.token,
@@ -980,6 +1214,29 @@ it("supports env-gated WorkOS AuthKit sign-in, multi-room switching, per-room re
     const state = authUrl.searchParams.get("state")!;
     const stateCookie = cookiePair(startRes, "room_auth_state");
     expect(stateCookie).toBeTruthy();
+
+    expect(authUrl.searchParams.get("redirect_uri")).toBe(redirectUri);
+    const assertCookieFlags = (response: Response, name: string) => {
+      const cookie = response.headers.getSetCookie().find((entry) => entry.startsWith(name + "="))!;
+      for (const flag of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/api/rooms"])
+        expect(cookie).toContain(flag);
+    };
+    assertCookieFlags(startRes, "room_auth_state");
+    const callback = `/api/rooms/auth/callback?code=mock&state=${encodeURIComponent(state)}`;
+    for (const response of [
+      await call(callback, "GET", stateCookie + "x"),
+      await call(callback, "GET", stateCookie, undefined, "other.test"),
+    ])
+      expect(response.headers.get("location")).toContain("authError=1");
+    vi.setSystemTime(Date.parse("2090-01-01T00:00:00Z"));
+    try {
+      expect((await call(callback, "GET", stateCookie)).headers.get("location")).toContain(
+        "authError=1",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(authRequests).toHaveLength(0);
 
     // Wrong state is rejected cleanly.
     const badCallback = await call(
@@ -1003,6 +1260,14 @@ it("supports env-gated WorkOS AuthKit sign-in, multi-room switching, per-room re
     expect(authRequests[0]?.client_secret).toBe("sk_test_123");
     expect(typeof authRequests[0]?.code_verifier).toBe("string");
 
+    const challenge = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(String(authRequests[0]?.code_verifier)),
+    );
+    expect(authUrl.searchParams.get("code_challenge")).toBe(
+      Buffer.from(challenge).toString("base64url"),
+    );
+    assertCookieFlags(callbackRes, ROOM_ACCOUNT_COOKIE);
     const accountCookie = cookiePair(callbackRes, ROOM_ACCOUNT_COOKIE);
     expect(accountCookie).toBeTruthy();
 
@@ -1017,6 +1282,16 @@ it("supports env-gated WorkOS AuthKit sign-in, multi-room switching, per-room re
     const room1Details = decodeRoomDetails(
       await (await call(`/api/rooms/${room1.id}`, "GET", accountCookie)).json(),
     );
+    const mixed = legacyCookie + "; " + accountCookie;
+    expect(
+      decodeRoomDetails(await (await call(`/api/rooms/${room1.id}`, "GET", mixed)).json()).member
+        .id,
+    ).toBe(room1Details.member.id);
+    expect(
+      (await call(`/api/rooms/${room1.id}/members/${legacyMemberId}`, "DELETE", ownerCookie))
+        .status,
+    ).toBe(204);
+    expect((await call(`/api/rooms/${room1.id}`, "GET", mixed)).status).toBe(200);
     const postRes = await call(
       `/api/rooms/${room1.id}/channels/${room1Details.channels[0]!.id}/messages`,
       "POST",
@@ -1055,18 +1330,261 @@ it("supports env-gated WorkOS AuthKit sign-in, multi-room switching, per-room re
     expect((await call("/ws", "GET", accountCookie)).status).toBe(401);
     expect((await call("/mcp", "GET", accountCookie)).status).toBe(401);
 
-    // 8. Logout invalidates the account session across all rooms.
-    expect((await call("/api/rooms/auth/logout", "POST", accountCookie)).status).toBe(204);
+    // 8. Archived rooms reject both new and existing members, including at callback.
+    const toggleArchive = async () => (await call("/test-toggle-archive", "POST")).json();
+    const before = await toggleArchive();
+    expect(before).toEqual({ n: 1 });
+    for (const token of [invite1.token, invite2.token]) {
+      expect((await call("/api/rooms/redeem", "POST", accountCookie, { token })).status).toBe(403);
+    }
+    const archivedStart = await call("/api/rooms/auth/start", "POST", undefined, {
+      inviteToken: invite1.token,
+    });
+    const archivedState = new URL(
+      decodeAuthStartResult(await archivedStart.json()).authorizeUrl,
+    ).searchParams.get("state");
+    const failed = await call(
+      `/api/rooms/auth/callback?code=archived&state=${archivedState}`,
+      "GET",
+      cookiePair(archivedStart, "room_auth_state"),
+    );
+    expect(failed.headers.get("location")).toContain("authError=1");
+    expect(await toggleArchive()).toEqual(before);
+
+    // 9. A second tab must stop receiving events when the first signs out.
+    const path = `/api/rooms/${room2.id}`;
+    const details = decodeRoomDetails(await (await call(path, "GET", accountCookie)).json());
+    const chat = path + "/channels/" + details.channels[0]!.id;
+    const post = (bodyMarkdown: string) =>
+      call(chat + "/messages", "POST", ownerCookie, {
+        bodyMarkdown,
+        clientRequestId: bodyMarkdown,
+      });
+    await post("before");
+    const stream = await call(chat + "/stream", "GET", accountCookie);
+    const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+    const readData = async () => {
+      for (;;) {
+        const frame = await reader.read();
+        if (frame.done || frame.value.startsWith("data:")) return frame;
+      }
+    };
+    try {
+      expect((await readData()).value).toContain("before");
+      const logout = await call("/api/rooms/auth/logout", "POST", accountCookie, {
+        roomId: room2.id,
+      });
+      await post("after");
+      expect((await readData()).done).toBe(true);
+      expect(logout.status).toBe(200);
+      expect(await logout.json()).toEqual({
+        logoutUrl: "https://api.workos.com/user_management/sessions/logout?session_id=session_test",
+      });
+      expect(logout.headers.get("set-cookie")).toContain("Max-Age=0");
+    } finally {
+      await reader.cancel();
+    }
     expect((await call(`/api/rooms/${room2.id}`, "GET", accountCookie)).status).toBe(403);
     const sessionAfterLogout = decodeAuthSession(
       await (await call("/api/rooms/auth/session", "GET", accountCookie)).json(),
     );
     expect(sessionAfterLogout).toEqual({ workosEnabled: true, user: null, rooms: [] });
+
+    // Sessions expire locally and honor revocation in the WorkOS dashboard.
+    const signIn = async (previous?: string) => {
+      const start = await call("/api/rooms/auth/start", "POST", previous, { roomId: room2.id });
+      const next = new URL(decodeAuthStartResult(await start.json()).authorizeUrl).searchParams.get(
+        "state",
+      );
+      const cookies = [previous, cookiePair(start, "room_auth_state")].filter(Boolean).join("; ");
+      const callbackResponse = await call(
+        `/api/rooms/auth/callback?code=again&state=${next}`,
+        "GET",
+        cookies,
+      );
+      const cookie = cookiePair(callbackResponse, ROOM_ACCOUNT_COOKIE);
+      expect(cookie).toBeTruthy();
+      return cookie!;
+    };
+    const startTime = Date.parse("2030-01-01T00:00:00Z");
+    vi.setSystemTime(startTime);
+    const old = await signIn();
+    const current = await signIn(old);
+    expect(current).not.toBe(old);
+    expect((await call(path, "GET", old)).status).toBe(403);
+    expect((await call(path, "GET", current)).status).toBe(200);
+    vi.setSystemTime(startTime + 31 * 24 * 60 * 60_000);
+    expect((await call(path, "GET", current)).status).toBe(403);
+    vi.setSystemTime(startTime);
+    const remote = await signIn();
+    vi.setSystemTime(startTime + 61_000);
+    sessionMode = "missing";
+    expect((await call(path, "GET", remote)).status).toBe(403);
+    sessionMode = "active";
+    expect((await call(path, "GET", remote)).status).toBe(403);
+
+    // 10. Open SSE closes on local expiry, provider revocation, and provider unavailability.
+    const openStream = async (cookie: string, marker: string) => {
+      await post(marker);
+      const response = await call(chat + "/stream", "GET", cookie);
+      expect(response.status).toBe(200);
+      const streamReader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+      const nextData = async () => {
+        for (;;) {
+          const frame = await streamReader.read();
+          if (frame.done || frame.value.includes("data:")) return frame;
+        }
+      };
+      let seen = "";
+      while (!seen.includes(marker)) {
+        const frame = await nextData();
+        expect(frame.done).toBe(false);
+        seen += frame.value;
+      }
+      return { streamReader, nextData };
+    };
+
+    // 10a. Local session expiry closes open SSE without delivering post-expiry messages.
+    vi.setSystemTime(startTime);
+    sessionMode = "active";
+    sessionExpiresAt = "2099-01-01T00:00:00Z";
+    const expiringCookie = await signIn();
+    const expiringStream = await openStream(expiringCookie, "before-local-expiry");
+    try {
+      vi.setSystemTime(startTime + 31 * 24 * 60 * 60_000);
+      await post("after-local-expiry");
+      expect((await expiringStream.nextData()).done).toBe(true);
+    } finally {
+      await expiringStream.streamReader.cancel();
+    }
+    expect((await call(path, "GET", expiringCookie)).status).toBe(403);
+
+    // 10b. Provider revocation closes open SSE and permanently revokes the local session.
+    vi.setSystemTime(startTime);
+    const revokedCookie = await signIn();
+    const revokedStream = await openStream(revokedCookie, "before-provider-revoke");
+    try {
+      vi.setSystemTime(startTime + 61_000);
+      sessionMode = "revoked";
+      await post("after-provider-revoke");
+      expect((await revokedStream.nextData()).done).toBe(true);
+    } finally {
+      await revokedStream.streamReader.cancel();
+    }
+    sessionMode = "active";
+    expect((await call(path, "GET", revokedCookie)).status).toBe(403);
+
+    // 10c. Provider unavailability (500) closes open SSE fail-closed without revoking the session.
+    vi.setSystemTime(startTime);
+    const outageCookie = await signIn();
+    const outageStream = await openStream(outageCookie, "before-provider-outage");
+    try {
+      vi.setSystemTime(startTime + 61_000);
+      sessionMode = "unavailable";
+      await post("during-provider-outage");
+      expect((await outageStream.nextData()).done).toBe(true);
+    } finally {
+      await outageStream.streamReader.cancel();
+    }
+    expect((await call(path, "GET", outageCookie)).status).toBe(503);
+    expect((await call("/api/rooms/auth/session", "GET", outageCookie)).status).toBe(503);
+    // Owner access stays isolated and unaffected by a WorkOS outage or revoked member cookie.
+    expect(
+      decodeRoomDetails(await (await call(path, "GET", `${ownerCookie}; ${outageCookie}`)).json())
+        .member.role,
+    ).toBe("owner");
+    // Once WorkOS recovers, the unrevoked session resumes working.
+    sessionMode = "active";
+    expect((await call(path, "GET", outageCookie)).status).toBe(200);
+
+    // 11. Callback/redirect/origin controls and owner/fallback isolation.
+    vi.useRealTimers();
+    const traversalStart = await call("/api/rooms/auth/start", "POST", undefined, {
+      roomId: "//evil.test",
+    });
+    expect(traversalStart.status).toBe(200);
+    const traversalState = new URL(
+      decodeAuthStartResult(await traversalStart.json()).authorizeUrl,
+    ).searchParams.get("state")!;
+    const traversalCookie = cookiePair(traversalStart, "room_auth_state")!;
+    const httpCallback = await app.handler(
+      new Request(
+        `http://rooms.test/api/rooms/auth/callback?code=mock&state=${encodeURIComponent(traversalState)}`,
+        { headers: { host: "rooms.test", cookie: traversalCookie } },
+      ),
+    );
+    expect(httpCallback.status).toBe(302);
+    expect(httpCallback.headers.get("location")).toBe("/room/%2F%2Fevil.test?authError=1");
+
+    expect(
+      (
+        await app.handler(
+          new Request("https://rooms.test/api/rooms/auth/start", {
+            method: "POST",
+            headers: {
+              host: "rooms.test",
+              "x-forwarded-proto": "https",
+              origin: "https://evil.test",
+              "content-type": "application/json",
+            },
+            body: "{}",
+          }),
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.handler(
+          new Request("https://rooms.test/api/rooms/auth/logout", {
+            method: "POST",
+            headers: {
+              host: "rooms.test",
+              "x-forwarded-proto": "https",
+              cookie: outageCookie,
+              "sec-fetch-site": "cross-site",
+            },
+          }),
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      decodeAuthSession(
+        await (
+          await app.handler(
+            new Request("https://rooms.test/api/rooms/auth/session", {
+              headers: {
+                host: "rooms.test",
+                "x-forwarded-proto": "https",
+                cookie: outageCookie,
+                "sec-fetch-site": "cross-site",
+              },
+            }),
+          )
+        ).json(),
+      ),
+    ).toEqual({ workosEnabled: true, user: null, rooms: [] });
+    expect((await call("/api/rooms", "GET", outageCookie)).status).toBe(403);
+    expect((await call(`${path}/providers`, "GET", outageCookie)).status).toBe(403);
+    expect((await call(`${path}/peer-providers`, "GET", outageCookie)).status).toBe(403);
+
+    // Fallback mode (WorkOS disabled) ignores account cookies and allows legacy room cookies.
+    vi.stubEnv("T3_ROOMS_WORKOS_API_KEY", undefined);
+    expect(
+      decodeAuthSession(await (await call("/api/rooms/auth/session", "GET", outageCookie)).json()),
+    ).toEqual({ workosEnabled: false, user: null, rooms: [] });
+    expect((await call("/api/rooms/auth/start", "POST", undefined, {})).status).toBe(400);
+    expect((await call(path, "GET", outageCookie)).status).toBe(403);
+    const fallbackRedeem = await call("/api/rooms/redeem", "POST", undefined, {
+      token: invite2.token,
+      displayName: "Fallback",
+    });
+    expect(fallbackRedeem.status).toBe(200);
+    const fallbackCookie = fallbackRedeem.headers.getSetCookie()[0]!.split(";")[0]!;
+    expect((await call(path, "GET", fallbackCookie)).status).toBe(200);
   } finally {
+    vi.useRealTimers();
     fetchSpy.mockRestore();
-    delete process.env.T3_ROOMS_WORKOS_CLIENT_ID;
-    delete process.env.T3_ROOMS_WORKOS_API_KEY;
-    delete process.env.T3_ROOMS_WORKOS_REDIRECT_URI;
+    vi.unstubAllEnvs();
     await app.dispose();
   }
 });

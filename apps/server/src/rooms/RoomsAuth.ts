@@ -13,7 +13,9 @@ import type { HttpServerRequest } from "effect/http/HttpServerRequest";
 
 import { EnvironmentAuth } from "../auth/EnvironmentAuth.ts";
 import * as PayloadSigner from "../auth/PayloadSigner.ts";
-import type { RoomsStore } from "./RoomsStore.ts";
+import { RoomError } from "./RoomsError.ts";
+import { activeSessionExpiry, workosConfig } from "./RoomsWorkOs.ts";
+import { now, type RoomsStore } from "./RoomsStore.ts";
 
 export const isCrossOriginBrowserRequest = (request: HttpServerRequest) =>
   request.headers["sec-fetch-site"] === "same-site" ||
@@ -53,9 +55,24 @@ export const makeRoomPrincipalResolver = Effect.fn("makeRoomPrincipalResolver")(
     request: HttpServerRequest,
   ) {
     const token = request.cookies[ROOM_ACCOUNT_COOKIE] ?? "";
-    if (!token) return undefined;
+    const config = workosConfig();
+    if (!config || !token) return undefined;
     if (!(yield* verify("account", token))) return undefined;
-    const [user] = yield* store.userSession(hashToken(token));
+    const hash = hashToken(token);
+    const [session] = yield* store.userSession(hash);
+    if (!session) return undefined;
+    const { sid, workosUserId, checkedAt, ...user } = session;
+    if (!(Date.parse(now()) - Date.parse(checkedAt) < 60_000)) {
+      const expires = yield* Effect.tryPromise({
+        try: () => activeSessionExpiry(config, workosUserId, sid),
+        catch: () => new RoomError({ status: 503, message: "WorkOS session check unavailable." }),
+      });
+      if (!expires) {
+        yield* store.revokeUserSession(hash);
+        return undefined;
+      }
+      if (!(yield* store.confirmUserSession(hash, expires)).length) return undefined;
+    }
     return user;
   });
   const resolve = Effect.fn("RoomPrincipalResolver.resolve")(function* (
@@ -68,13 +85,13 @@ export const makeRoomPrincipalResolver = Effect.fn("makeRoomPrincipalResolver")(
       return (yield* store.members(roomId)).find((member) => member.role === "owner");
     }
     if (isCrossOriginBrowserRequest(request)) return undefined;
+    if (workosConfig()) {
+      const user = yield* resolveUser(request);
+      return user ? (yield* store.memberByUser(roomId, user.id))[0] : undefined;
+    }
     const roomToken = request.cookies[roomSessionCookieName(roomId)] ?? "";
     if (roomToken && (yield* verify("session", roomToken))) {
       return (yield* store.memberSession(roomId, hashToken(roomToken)))[0];
-    }
-    const user = yield* resolveUser(request);
-    if (user) {
-      return (yield* store.memberByUser(roomId, user.id))[0];
     }
     return undefined;
   });

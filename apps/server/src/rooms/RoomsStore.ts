@@ -225,19 +225,26 @@ export const makeRoomsStore = Effect.gen(function* () {
         avatar_url = excluded.avatar_url,
         updated_at = excluded.updated_at
       RETURNING id, email, display_name AS displayName, avatar_url AS avatarUrl`,
-    createUserSession: (userId: string, tokenHash: string, expiresAt: string) =>
-      sql`INSERT INTO room_user_sessions (id, user_id, token_hash, created_at, expires_at)
-      VALUES (${NodeCrypto.randomUUID()}, ${userId}, ${tokenHash}, ${now()}, ${expiresAt})`,
+    createUserSession: (userId: string, tokenHash: string, sid: string, expiresAt: string) =>
+      sql`INSERT INTO room_user_sessions (id, user_id, token_hash, workos_session_id, created_at, checked_at, expires_at)
+      VALUES (${NodeCrypto.randomUUID()}, ${userId}, ${tokenHash}, ${sid}, ${now()}, ${now()}, ${expiresAt})`,
     userSession: (tokenHash: string) =>
-      sql<RoomAccount>`
-      SELECT u.id, u.email, u.display_name AS displayName, u.avatar_url AS avatarUrl
+      sql<RoomAccount & { sid: string; workosUserId: string; checkedAt: string }>`
+      SELECT u.id, u.email, u.display_name AS displayName, u.avatar_url AS avatarUrl,
+        s.workos_session_id AS sid, u.workos_user_id AS workosUserId, s.checked_at AS checkedAt
       FROM room_user_sessions s
       JOIN room_users u ON u.id = s.user_id
       WHERE s.token_hash = ${tokenHash}
+        AND s.workos_session_id IS NOT NULL AND s.checked_at IS NOT NULL
         AND s.expires_at > ${now()}
         AND s.revoked_at IS NULL`,
+    confirmUserSession: (tokenHash: string, expiresAt: string) =>
+      sql`UPDATE room_user_sessions SET checked_at = ${now()}, expires_at = MIN(expires_at, ${expiresAt})
+        WHERE token_hash = ${tokenHash} AND revoked_at IS NULL AND expires_at > ${now()} AND ${expiresAt} > ${now()} RETURNING id`,
     revokeUserSession: (tokenHash: string) =>
-      sql`UPDATE room_user_sessions SET revoked_at = ${now()} WHERE token_hash = ${tokenHash}`,
+      sql<{
+        sid: string | null;
+      }>`UPDATE room_user_sessions SET revoked_at = ${now()} WHERE token_hash = ${tokenHash} AND revoked_at IS NULL RETURNING workos_session_id AS sid`,
     memberByUser: (roomId: string, userId: string) =>
       sql<RoomMember>`
       SELECT ${memberFields} FROM room_members

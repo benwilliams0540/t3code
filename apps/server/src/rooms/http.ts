@@ -35,11 +35,11 @@ import {
   buildAuthorizeUrl,
   clearWorkosCookieOptions,
   createPkcePair,
-  deriveRedirectUri,
+  trustedRedirectUri,
   encodePendingState,
   exchangeCode,
   parsePendingState,
-  sessionExpiryIso,
+  logoutUrl,
   workosConfig,
   workosCookieOptions,
 } from "./RoomsWorkOs.ts";
@@ -426,8 +426,15 @@ const routes = Layer.mergeAll(
     "GET",
     channelPath + "/stream",
     Effect.gen(function* () {
-      const { service, member, channel, after } = yield* channelAccess();
-      return eventStreamResponse(service.stream(member, channel.id, after), encode);
+      const { service, member, channel, after, request } = yield* channelAccess();
+      const sessionActive =
+        member.role !== "owner" && workosConfig()
+          ? service.auth.resolveUser(request).pipe(
+              Effect.map((user) => user !== undefined),
+              Effect.orElseSucceed(() => false),
+            )
+          : Effect.succeed(true);
+      return eventStreamResponse(service.stream(member, channel.id, after, sessionActive), encode);
     }),
   ),
   route(
@@ -450,12 +457,18 @@ const routes = Layer.mergeAll(
           return yield* new RoomError({ status: 403, message: "Invite is unavailable." });
         }
       }
-      const redirectUri = config.redirectUri ?? deriveRedirectUri(request);
+      const redirectUri = trustedRedirectUri(config, request);
       if (!redirectUri) {
-        return yield* new RoomError({ status: 400, message: "Unable to determine callback URL." });
+        return yield* new RoomError({
+          status: 400,
+          message: "Configure the matching HTTPS WorkOS callback URL.",
+        });
       }
       const { verifier, state, codeChallenge } = createPkcePair();
-      const authorizeUrl = buildAuthorizeUrl(config, state, codeChallenge, redirectUri);
+      const authorizeUrl = yield* Effect.try({
+        try: () => buildAuthorizeUrl(config, state, codeChallenge, redirectUri),
+        catch: () => new RoomError({ status: 500, message: "Invalid WorkOS API origin." }),
+      });
       const encodedPayload = encodePendingState({
         state,
         verifier,
@@ -469,7 +482,7 @@ const routes = Layer.mergeAll(
         response,
         ROOM_AUTH_STATE_COOKIE,
         `${encodedPayload}.${signature}`,
-        workosCookieOptions,
+        { ...workosCookieOptions, maxAge: "10 minutes" },
       );
     }),
   ),
@@ -503,35 +516,54 @@ const routes = Layer.mergeAll(
           : null;
       const initialTarget = pending?.roomId ? `/room/${encodeURIComponent(pending.roomId)}` : "/";
 
-      if (!config || !pending || !code || !state || pending.state !== state) {
+      if (
+        !config ||
+        !pending ||
+        !code ||
+        !state ||
+        pending.state !== state ||
+        pending.redirectUri !== trustedRedirectUri(config, request)
+      ) {
         return yield* failRedirect(initialTarget);
       }
 
       const complete = Effect.gen(function* () {
-        const workosUser = yield* Effect.tryPromise({
+        const {
+          user: workosUser,
+          sid,
+          expiresAt,
+        } = yield* Effect.tryPromise({
           try: () => exchangeCode(config, code, pending.verifier),
           catch: () => new RoomError({ status: 401, message: "WorkOS authentication failed." }),
         });
         const account = buildAccountFromWorkOS(workosUser);
-        const [user] = yield* service.store.upsertWorkOsUser({
-          workosUserId: workosUser.id,
-          ...account,
-        });
-        if (!user) {
-          return yield* new RoomError({ status: 500, message: "Failed to persist account." });
-        }
         const accountToken = yield* service.auth.issue("account");
-        yield* service.store.createUserSession(
-          user.id,
-          hashToken(accountToken),
-          sessionExpiryIso(),
+        const previous = request.cookies[ROOM_ACCOUNT_COOKIE];
+        const redeemed = yield* service.store.sql.withTransaction(
+          Effect.gen(function* () {
+            const [user] = yield* service.store.upsertWorkOsUser({
+              workosUserId: workosUser.id,
+              ...account,
+            });
+            if (!user)
+              return yield* new RoomError({ status: 500, message: "Failed to persist account." });
+            const joined = pending.inviteToken
+              ? yield* service.redeemForUser(pending.inviteToken, user)
+              : null;
+            if (previous) yield* service.store.revokeUserSession(hashToken(previous));
+            yield* service.store.createUserSession(
+              user.id,
+              hashToken(accountToken),
+              sid,
+              expiresAt,
+            );
+            return joined;
+          }),
         );
-        let redirectTarget = initialTarget;
-        if (pending.inviteToken) {
-          const redeemed = yield* service.redeemForUser(pending.inviteToken, user);
-          yield* service.changed(redeemed.roomId);
-          redirectTarget = `/room/${encodeURIComponent(redeemed.roomId)}`;
-        }
+        if (redeemed) yield* service.changed(redeemed.roomId);
+        const redirectTarget = redeemed
+          ? `/room/${encodeURIComponent(redeemed.roomId)}`
+          : initialTarget;
         const cleared = yield* HttpServerResponse.setCookie(
           HttpServerResponse.empty({
             status: 302,
@@ -578,11 +610,18 @@ const routes = Layer.mergeAll(
       const service = yield* RoomsService;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const token = request.cookies[ROOM_ACCOUNT_COOKIE];
-      if (token) {
-        yield* service.store.revokeUserSession(hashToken(token));
-      }
+      const [session] = token ? yield* service.store.revokeUserSession(hashToken(token)) : [];
+      const config = workosConfig();
+      const url = config && session?.sid ? logoutUrl(config, session.sid) : null;
+      const response = yield* json({ logoutUrl: url });
+      const cleared = yield* HttpServerResponse.setCookie(
+        response,
+        ROOM_AUTH_STATE_COOKIE,
+        "",
+        clearWorkosCookieOptions,
+      );
       return yield* HttpServerResponse.setCookie(
-        empty(),
+        cleared,
         ROOM_ACCOUNT_COOKIE,
         "",
         clearWorkosCookieOptions,

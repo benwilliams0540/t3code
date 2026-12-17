@@ -219,6 +219,54 @@ const migrateRoomAgentsOwnerMemberId = Effect.fn("RoomsSchema.migrateRoomAgentsO
   },
 );
 
+const applyRoomsWorkOsAccountsMigration = Effect.fn(
+  "RoomsSchema.applyRoomsWorkOsAccountsMigration",
+)(function* (sql: SqlClient.SqlClient, relocateFrom5: boolean) {
+  const appliedAt = DateTime.formatIso(yield* DateTime.now);
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`CREATE TABLE IF NOT EXISTS room_users (
+        id TEXT PRIMARY KEY,
+        workos_user_id TEXT NOT NULL UNIQUE,
+        email TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        avatar_url TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`;
+      yield* sql`CREATE TABLE IF NOT EXISTS room_user_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES room_users(id),
+        token_hash TEXT NOT NULL UNIQUE,
+        workos_session_id TEXT NOT NULL,
+        checked_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked_at TEXT
+      )`;
+      // Earlier local previews of migration 5 had unbound sessions. They require a fresh login.
+      if (!(yield* hasColumn(sql, "room_user_sessions", "workos_session_id"))) {
+        yield* sql`ALTER TABLE room_user_sessions ADD COLUMN workos_session_id TEXT`;
+      }
+      if (!(yield* hasColumn(sql, "room_user_sessions", "checked_at"))) {
+        yield* sql`ALTER TABLE room_user_sessions ADD COLUMN checked_at TEXT`;
+      }
+      if (!(yield* hasColumn(sql, "room_members", "user_id"))) {
+        yield* sql`ALTER TABLE room_members ADD COLUMN user_id TEXT REFERENCES room_users(id)`;
+      }
+      yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS room_members_room_user_active
+        ON room_members(room_id, user_id)
+        WHERE user_id IS NOT NULL AND revoked_at IS NULL`;
+      if (relocateFrom5) {
+        yield* sql`DELETE FROM rooms_schema_migrations
+          WHERE id = 5 AND name = 'RoomsWorkOsAccounts'`;
+      }
+      yield* sql`INSERT OR IGNORE INTO rooms_schema_migrations (id, name, applied_at)
+        VALUES (6, 'RoomsWorkOsAccounts', ${appliedAt})`;
+    }),
+  );
+});
+
 export const ensureRoomsSchema = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`CREATE TABLE IF NOT EXISTS rooms_schema_migrations (
@@ -227,7 +275,10 @@ export const ensureRoomsSchema = Effect.gen(function* () {
     applied_at TEXT NOT NULL
   )`;
 
-  const existing = yield* sql<{ readonly id: number }>`SELECT id FROM rooms_schema_migrations`;
+  const existing = yield* sql<{
+    readonly id: number;
+    readonly name: string;
+  }>`SELECT id, name FROM rooms_schema_migrations`;
   const applied = new Set(existing.map((row) => row.id));
 
   if (!applied.has(1)) {
@@ -285,36 +336,17 @@ export const ensureRoomsSchema = Effect.gen(function* () {
     );
   }
 
-  if (!applied.has(5)) {
-    const appliedAt = DateTime.formatIso(yield* DateTime.now);
-    yield* sql.withTransaction(
-      Effect.gen(function* () {
-        yield* sql`CREATE TABLE IF NOT EXISTS room_users (
-          id TEXT PRIMARY KEY,
-          workos_user_id TEXT NOT NULL UNIQUE,
-          email TEXT NOT NULL,
-          display_name TEXT NOT NULL,
-          avatar_url TEXT,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        )`;
-        yield* sql`CREATE TABLE IF NOT EXISTS room_user_sessions (
-          id TEXT PRIMARY KEY,
-          user_id TEXT NOT NULL REFERENCES room_users(id),
-          token_hash TEXT NOT NULL UNIQUE,
-          created_at TEXT NOT NULL,
-          expires_at TEXT NOT NULL,
-          revoked_at TEXT
-        )`;
-        if (!(yield* hasColumn(sql, "room_members", "user_id"))) {
-          yield* sql`ALTER TABLE room_members ADD COLUMN user_id TEXT REFERENCES room_users(id)`;
-        }
-        yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS room_members_room_user_active
-          ON room_members(room_id, user_id)
-          WHERE user_id IS NOT NULL AND revoked_at IS NULL`;
-        yield* sql`INSERT OR IGNORE INTO rooms_schema_migrations (id, name, applied_at)
-          VALUES (5, 'RoomsWorkOsAccounts', ${appliedAt})`;
-      }),
-    );
+  // MON-28 owns 5 (RoomMemberPeerLinks). Only the unpublished AuthKit preview used that number for
+  // accounts; relocate it to 6 before id 5 runs so both migrations execute on the first startup.
+  if (existing.some((entry) => entry.id === 5 && entry.name === "RoomsWorkOsAccounts")) {
+    yield* applyRoomsWorkOsAccountsMigration(sql, true);
+    applied.delete(5);
+    applied.add(6);
+  }
+
+  // Migration 5 (MON-28 RoomMemberPeerLinks) runs here once merged.
+
+  if (!applied.has(6)) {
+    yield* applyRoomsWorkOsAccountsMigration(sql, false);
   }
 });

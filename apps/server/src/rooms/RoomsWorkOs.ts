@@ -17,11 +17,8 @@ export const workosCookieOptions = {
 } as const;
 
 export const clearWorkosCookieOptions = {
-  httpOnly: true,
-  secure: true,
-  sameSite: "lax",
+  ...workosCookieOptions,
   maxAge: 0,
-  path: ROOM_API_PREFIX,
 } as const;
 
 export interface WorkOSConfig {
@@ -34,6 +31,7 @@ export interface WorkOSConfig {
 const optionalNullableString = Schema.optional(Schema.NullOr(Schema.String));
 
 const WorkOSAuthenticateResponse = Schema.Struct({
+  access_token: Schema.String,
   user: Schema.Struct({
     id: Schema.String,
     email: Schema.String,
@@ -42,6 +40,26 @@ const WorkOSAuthenticateResponse = Schema.Struct({
     profile_picture_url: optionalNullableString,
   }),
 });
+
+const decodeSessionClaims = Schema.decodeUnknownSync(
+  Schema.Struct({
+    sid: Schema.String.check(Schema.isNonEmpty()),
+    sub: Schema.String,
+  }),
+);
+const decodeSessions = Schema.decodeUnknownSync(
+  Schema.Struct({
+    data: Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        user_id: Schema.String,
+        status: Schema.String,
+        expires_at: Schema.String,
+      }),
+    ),
+    list_metadata: Schema.Struct({ after: Schema.NullOr(Schema.String) }),
+  }),
+);
 
 const PendingWorkOSStateSchema = Schema.Struct({
   state: Schema.String,
@@ -82,9 +100,60 @@ export const workosConfig = (): WorkOSConfig | null => {
   return { clientId, apiKey, apiBaseUrl, redirectUri };
 };
 
-export const deriveRedirectUri = (request: HttpServerRequest): string | null => {
-  const origin = Option.getOrUndefined(requestUrl(request))?.origin;
-  return origin ? `${origin}${ROOM_API_PREFIX}/auth/callback` : null;
+export const trustedRedirectUri = (config: WorkOSConfig, request: HttpServerRequest) => {
+  const url = Option.getOrUndefined(requestUrl(request));
+  if (url?.protocol !== "https:") return null;
+  const expected = `${url.origin}${ROOM_API_PREFIX}/auth/callback`;
+  return config.redirectUri === expected ? expected : null;
+};
+
+const apiEndpoint = (config: WorkOSConfig, path: string) => {
+  const url = new URL(config.apiBaseUrl);
+  if (url.protocol !== "https:" || config.apiBaseUrl !== url.origin) {
+    throw new Error("WorkOS requires an HTTPS API origin.");
+  }
+  return url.origin + "/user_management/" + path;
+};
+
+export const logoutUrl = (config: WorkOSConfig, sid: string) => {
+  try {
+    return (
+      apiEndpoint(config, "sessions/logout") +
+      "?" +
+      new URLSearchParams({ session_id: sid }).toString()
+    );
+  } catch {
+    // An invalid provider origin must not prevent local logout.
+    return null;
+  }
+};
+
+// Cache only a short proof of an active provider session, never bearer or refresh tokens.
+export const activeSessionExpiry = async (config: WorkOSConfig, userId: string, sid: string) => {
+  const url = new URL(apiEndpoint(config, "users/" + encodeURIComponent(userId) + "/sessions"));
+  const signal = AbortSignal.timeout(5000);
+  for (;;) {
+    const response = await fetch(url.href, {
+      headers: { Authorization: "Bearer " + config.apiKey },
+      redirect: "error",
+      signal,
+    });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error("WorkOS session check unavailable.");
+    const { data, list_metadata } = decodeSessions(await response.json());
+    const session = data.find((entry) => entry.id === sid && entry.user_id === userId);
+    if (session) {
+      const expires = Date.parse(session.expires_at);
+      return session.status === "active" && expires > Date.now()
+        ? new Date(expires).toISOString()
+        : null;
+    }
+    if (!list_metadata.after) return null;
+    if (list_metadata.after === url.searchParams.get("after")) {
+      throw new Error("WorkOS session check unavailable.");
+    }
+    url.searchParams.set("after", list_metadata.after);
+  }
 };
 
 export const createPkcePair = () => {
@@ -114,8 +183,10 @@ export const parsePendingState = (encoded: string): PendingWorkOSState | null =>
   }
 };
 
-export const sessionExpiryIso = (): string =>
-  new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+export const sessionExpiryIso = (providerExpiry: string) =>
+  new Date(
+    Math.min(Date.parse(providerExpiry), Date.now() + 30 * 24 * 60 * 60 * 1000),
+  ).toISOString();
 
 export const buildAuthorizeUrl = (
   config: WorkOSConfig,
@@ -132,15 +203,13 @@ export const buildAuthorizeUrl = (
     code_challenge: codeChallenge,
     code_challenge_method: "S256",
   });
-  return `${config.apiBaseUrl}/user_management/authorize?${params.toString()}`;
+  return apiEndpoint(config, "authorize") + "?" + params.toString();
 };
 
-export const exchangeCode = async (
-  config: WorkOSConfig,
-  code: string,
-  codeVerifier: string,
-): Promise<WorkOSUser> => {
-  const response = await fetch(`${config.apiBaseUrl}/user_management/authenticate`, {
+export const exchangeCode = async (config: WorkOSConfig, code: string, codeVerifier: string) => {
+  const response = await fetch(apiEndpoint(config, "authenticate"), {
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -156,7 +225,15 @@ export const exchangeCode = async (
     throw new Error(`WorkOS authentication failed (${response.status}).`);
   }
 
-  return decodeAuthenticateResponse(await response.json()).user;
+  // Only read claims from WorkOS's direct TLS response, never from a browser-supplied JWT.
+  const { user, access_token } = decodeAuthenticateResponse(await response.json());
+  const claims = decodeSessionClaims(
+    JSON.parse(Buffer.from(access_token.split(".")[1] ?? "", "base64url").toString("utf8")),
+  );
+  if (claims.sub !== user.id) throw new Error("WorkOS user mismatch.");
+  const expiresAt = await activeSessionExpiry(config, user.id, claims.sid);
+  if (!expiresAt) throw new Error("Inactive WorkOS session.");
+  return { user, sid: claims.sid, expiresAt: sessionExpiryIso(expiresAt) };
 };
 
 export const buildAccountFromWorkOS = (user: WorkOSUser): Omit<RoomAccount, "id"> => {

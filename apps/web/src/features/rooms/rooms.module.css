@@ -304,6 +304,43 @@
   color: var(--muted-foreground);
 }
 
+.rooms-recovery-list {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+
+.rooms-recovery-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--rooms-border);
+  border-radius: var(--radius, 8px);
+  background: var(--rooms-btn);
+  color: var(--foreground);
+  font-weight: 500;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.rooms-recovery-link:hover {
+  background: var(--rooms-hover);
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--rooms-border));
+}
+
+.rooms-rail a.rooms-channel {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--radius, 8px);
+  color: var(--foreground);
+  font-weight: 500;
+  text-decoration: none;
+}
+
 .rooms-main {
   flex: 1;
 }

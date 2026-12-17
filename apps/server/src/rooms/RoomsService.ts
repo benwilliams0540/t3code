@@ -371,7 +371,12 @@ const make = Effect.gen(function* () {
     return result.message;
   });
 
-  const stream = (member: RoomMember, channelId: string, after: number) =>
+  const stream = (
+    member: RoomMember,
+    channelId: string,
+    after: number,
+    sessionActive: Effect.Effect<boolean>,
+  ) =>
     Stream.unwrap(
       Effect.sync(() => {
         let cursor = after;
@@ -387,8 +392,10 @@ const make = Effect.gen(function* () {
         return Stream.merge(live, Stream.tick("2 seconds").pipe(Stream.map(() => null))).pipe(
           Stream.mapEffect((event) =>
             Effect.gen(function* () {
+              if (!(yield* sessionActive)) return null;
               const [active] =
-                yield* sql`SELECT id FROM room_members WHERE room_id = ${member.roomId} AND id = ${member.id} AND revoked_at IS NULL`;
+                yield* sql`SELECT m.id FROM room_members m JOIN rooms r ON m.room_id = r.id
+                WHERE m.room_id = ${member.roomId} AND m.id = ${member.id} AND m.revoked_at IS NULL AND r.archived_at IS NULL`;
               if (!active) return null;
               const rows = yield* store.messages(member.roomId, channelId, cursor);
               cursor = rows.at(-1)?.seq ?? cursor;
