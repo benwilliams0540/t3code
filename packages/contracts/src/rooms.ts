@@ -177,6 +177,40 @@ export const RoomPeerProvider = S.Struct({
   ),
 });
 
+export const RoomMemberPeerAccess = S.Literals(["approval-required", "auto-accept-edits", "auto"]);
+export type RoomMemberPeerAccess = typeof RoomMemberPeerAccess.Type;
+
+export const RoomMemberPeerLinkCreate = S.Struct({
+  url: S.String.check(S.isMinLength(1), S.isMaxLength(2048)),
+  pairingCode: S.String.check(S.isMinLength(1), S.isMaxLength(512)),
+  access: S.optional(RoomMemberPeerAccess),
+});
+export type RoomMemberPeerLinkCreate = typeof RoomMemberPeerLinkCreate.Type;
+
+export const RoomMemberPeerLink = S.Struct({
+  id: text,
+  roomId: text,
+  memberId: text,
+  environmentId: text,
+  label: S.String,
+  url: S.String,
+  access: RoomMemberPeerAccess,
+  linkedAt: text,
+  expiresAt: text,
+  lastReachedAt: S.NullOr(text),
+  lastError: S.NullOr(S.String),
+  status: S.Literals(["reachable", "unreachable", "expired"]),
+  projects: S.Array(S.Struct({ id: text, title: S.String })),
+  providers: S.Array(
+    S.Struct({
+      id: text,
+      displayName: S.String,
+      models: S.Array(S.Struct({ id: text, label: S.String })),
+    }),
+  ),
+});
+export type RoomMemberPeerLink = typeof RoomMemberPeerLink.Type;
+
 export const RoomIssueThreadRuntimeMode = S.Literals([
   "approval_required",
   "auto_accept_edits",

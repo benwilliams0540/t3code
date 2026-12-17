@@ -1,6 +1,12 @@
-import type { Room, RoomAgent, RoomMember, RoomPeerProvider } from "@t3tools/contracts";
+import type {
+  Room,
+  RoomAgent,
+  RoomMember,
+  RoomMemberPeerLink,
+  RoomPeerProvider,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { Bot, Copy, KeyRound, Users, X } from "lucide-react";
+import { Bot, Copy, KeyRound, Link2, Users, X } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { resolveRoomInviteUrl, type RoomClient } from "./api";
@@ -42,7 +48,7 @@ export function RoomInviteDialog({
     canManage ? (initialTab ?? "people") : "agents",
   );
   const [source, setSource] = useState<AgentSource>(
-    owner && room.projectId ? "local_provider" : "byok_openai",
+    owner && room.projectId ? "local_provider" : "peer_provider",
   );
   const [link, setLink] = useState("");
   const [revealed, setRevealed] = useState(false);
@@ -63,10 +69,19 @@ export function RoomInviteDialog({
     client,
     owner && tab === "agents" ? base + "/peer-providers" : null,
   );
+  const memberPeers = useRoomQuery<Array<RoomMemberPeerLink>>(
+    client,
+    !owner && tab === "agents" ? base + "/member-peer-links" : null,
+  );
+  const peerList = owner ? peers.data : memberPeers.data;
+  const peerError = owner ? peers.error : memberPeers.error;
   const selected = providers.data?.find((entry) => entry.id === providerId) ?? providers.data?.[0];
   const peer =
-    peers.data?.find((entry) => entry.environmentId === peerId) ??
-    peers.data?.find((entry) => entry.status === "reachable");
+    peerList?.find((entry) => entry.environmentId === peerId) ??
+    peerList?.find((entry) => entry.status === "reachable");
+  const selectedMemberPeer = !owner
+    ? memberPeers.data?.find((entry) => entry.environmentId === peer?.environmentId)
+    : undefined;
   const peerProvider =
     peer?.providers.find((entry) => entry.id === peerProviderId) ?? peer?.providers[0];
 
@@ -121,7 +136,31 @@ export function RoomInviteDialog({
     });
   };
 
-  const activeSource: AgentSource = owner ? source : "byok_openai";
+  const activeSource: AgentSource = owner
+    ? source
+    : source === "local_provider"
+      ? "peer_provider"
+      : source;
+  const connectMemberPeer = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const url = String(fields.get("url") ?? "").trim();
+    const pairingCode = String(fields.get("pairingCode") ?? "").trim();
+    const access = String(fields.get("access") ?? "approval-required");
+    if (!url || !pairingCode) return;
+    void mutate(async () => {
+      const created = await client.json<RoomMemberPeerLink>(base + "/member-peer-links", "POST", {
+        url,
+        pairingCode,
+        access,
+      });
+      form.reset();
+      setPeerId(created.environmentId);
+      setPeerProviderId("");
+      memberPeers.refetch();
+    });
+  };
   const addAgent = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -147,7 +186,9 @@ export function RoomInviteDialog({
           ? {
               sourceKind: "peer_provider",
               handle,
-              displayName: peerProvider?.displayName ?? handle,
+              displayName: owner
+                ? (peerProvider?.displayName ?? handle)
+                : `${member.displayName} · ${peerProvider?.displayName ?? handle}`,
               model,
               environmentId: peer?.environmentId,
               remoteProjectId: fields.get("project"),
@@ -386,28 +427,103 @@ export function RoomInviteDialog({
           </>
         ) : (
           <>
+            {!owner && (
+              <>
+                <form className={styles["rooms-form"]} onSubmit={connectMemberPeer}>
+                  <h3>
+                    <Link2 size={16} /> {gt`Connect machine`}
+                  </h3>
+                  <div className={styles["rooms-fields"]}>
+                    <label>
+                      {gt`Server URL`}
+                      <input
+                        name="url"
+                        type="url"
+                        placeholder="https://mac.example.ts.net"
+                        spellCheck={false}
+                        required
+                      />
+                    </label>
+                    <label>
+                      {gt`Pairing code`}
+                      <input
+                        name="pairingCode"
+                        type="password"
+                        autoComplete="one-time-code"
+                        spellCheck={false}
+                        required
+                      />
+                    </label>
+                    <label>
+                      {gt`Access`}
+                      <select name="access" defaultValue="approval-required">
+                        <option value="approval-required">{gt`Approval required`}</option>
+                        <option value="auto-accept-edits">{gt`Auto-accept edits`}</option>
+                        <option value="auto">{gt`Auto`}</option>
+                      </select>
+                    </label>
+                  </div>
+                  <button className={styles["rooms-primary"]} disabled={busy}>
+                    {gt`Connect`}
+                  </button>
+                </form>
+                {memberPeers.data && memberPeers.data.length > 0 && (
+                  <>
+                    <h3>
+                      {gt`Linked machines`} <small>{memberPeers.data.length}</small>
+                    </h3>
+                    <div className={styles["rooms-list"]}>
+                      {memberPeers.data.map((entry) => (
+                        <div key={entry.id}>
+                          <strong>{entry.label}</strong>
+                          <span className={styles["rooms-badge"]}>{entry.access}</span>
+                          <span className={styles["rooms-badge"]}>{entry.status}</span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void mutate(async () => {
+                                await client.json(
+                                  base + "/member-peer-links/" + entry.id,
+                                  "DELETE",
+                                );
+                                if (peerId === entry.environmentId) {
+                                  setPeerId("");
+                                  setPeerProviderId("");
+                                }
+                                memberPeers.refetch();
+                              })
+                            }
+                          >
+                            {gt`Disconnect`}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </>
+            )}
             <form className={styles["rooms-form"]} onSubmit={addAgent}>
               <h3>
                 {activeSource === "byok_openai" ? <KeyRound size={16} /> : <Bot size={16} />}{" "}
                 {gt`Add an agent`}
               </h3>
               <div className={styles["rooms-fields"]}>
-                {owner && (
-                  <label>
-                    {gt`Source`}
-                    <select
-                      value={source}
-                      onChange={(event) => {
-                        setSource(event.target.value as AgentSource);
-                        setError("");
-                      }}
-                    >
-                      <option value="local_provider">{gt`Local T3 provider`}</option>
-                      <option value="peer_provider">{gt`Linked machine`}</option>
-                      <option value="byok_openai">{gt`API key (BYOK)`}</option>
-                    </select>
-                  </label>
-                )}
+                <label>
+                  {gt`Source`}
+                  <select
+                    value={activeSource}
+                    onChange={(event) => {
+                      setSource(event.target.value as AgentSource);
+                      setError("");
+                    }}
+                  >
+                    {owner && <option value="local_provider">{gt`Local T3 provider`}</option>}
+                    <option value="peer_provider">{gt`Linked machine`}</option>
+                    <option value="byok_openai">{gt`API key (BYOK)`}</option>
+                  </select>
+                </label>
                 <label>
                   {gt`@handle`}
                   <input
@@ -469,7 +585,7 @@ export function RoomInviteDialog({
                         }}
                       >
                         {!peer && <option value="">{gt`No reachable linked machine`}</option>}
-                        {peers.data?.map((entry) => (
+                        {peerList?.map((entry) => (
                           <option
                             key={entry.environmentId}
                             value={entry.environmentId}
@@ -523,10 +639,26 @@ export function RoomInviteDialog({
                 {activeSource !== "byok_openai" ? (
                   <label>
                     {gt`Runtime ceiling`}
-                    <select name="ceiling">
+                    <select
+                      key={selectedMemberPeer?.id ?? "ceiling"}
+                      name="ceiling"
+                      defaultValue="approval_required"
+                    >
                       <option value="approval_required">{gt`Approval required`}</option>
-                      <option value="auto_accept_edits">{gt`Auto-accept edits`}</option>
-                      <option value="auto">{gt`Auto`}</option>
+                      <option
+                        value="auto_accept_edits"
+                        disabled={selectedMemberPeer?.access === "approval-required"}
+                      >
+                        {gt`Auto-accept edits`}
+                      </option>
+                      <option
+                        value="auto"
+                        disabled={
+                          selectedMemberPeer !== undefined && selectedMemberPeer.access !== "auto"
+                        }
+                      >
+                        {gt`Auto`}
+                      </option>
                     </select>
                   </label>
                 ) : (
@@ -571,8 +703,8 @@ export function RoomInviteDialog({
               {activeSource === "local_provider" && providers.error && (
                 <p role="alert">{providers.error.message}</p>
               )}
-              {activeSource === "peer_provider" && peers.error && (
-                <p role="alert">{peers.error.message}</p>
+              {activeSource === "peer_provider" && peerError && (
+                <p role="alert">{peerError.message}</p>
               )}
               {activeSource === "local_provider" && !room.projectId && (
                 <p>{gt`This room needs a project to add T3 providers.`}</p>
@@ -616,7 +748,7 @@ export function RoomInviteDialog({
                       <>
                         {" "}
                         <span className={styles["rooms-badge"]}>
-                          {peers.data?.find((entry) => entry.environmentId === agent.environmentId)
+                          {peerList?.find((entry) => entry.environmentId === agent.environmentId)
                             ?.label ?? agent.environmentId}
                         </span>
                       </>

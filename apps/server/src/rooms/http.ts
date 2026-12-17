@@ -5,6 +5,7 @@ import {
   RoomCreate,
   RoomInviteCreate,
   RoomIssueThreadCreate,
+  RoomMemberPeerLinkCreate,
   RoomMessageCreate,
   RoomReadUpdate,
   RoomRedeem,
@@ -276,9 +277,7 @@ const routes = Layer.mergeAll(
     "/:roomId/members/:id",
     Effect.gen(function* () {
       const { service, member, room, params } = yield* access(managers);
-      const { sql } = service.store;
-      yield* sql`UPDATE room_members SET revoked_at = ${now()}, session_token_hash = NULL WHERE room_id = ${room.id}
-      AND id = ${params.id ?? ""} AND revoked_at IS NULL AND role != 'owner' AND (${member.role} = 'owner' OR role != 'admin')`;
+      yield* service.revokeMember(room.id, member, params.id ?? "");
       yield* service.changed(room.id);
       return empty();
     }),
@@ -300,6 +299,46 @@ const routes = Layer.mergeAll(
     }),
   ),
   route(
+    "GET",
+    "/:roomId/member-peer-links",
+    Effect.gen(function* () {
+      const { service, room, member } = yield* access(writers);
+      return yield* json(yield* service.memberPeerLinks.list(room.id, member.id));
+    }),
+  ),
+  route(
+    "POST",
+    "/:roomId/member-peer-links",
+    Effect.gen(function* () {
+      const { service, room, member } = yield* access(writers);
+      const link = yield* service.memberPeerLinks.connect(
+        room,
+        member,
+        yield* read(RoomMemberPeerLinkCreate),
+      );
+      yield* service.changed(room.id);
+      return yield* json(link, 201);
+    }),
+  ),
+  route(
+    "DELETE",
+    "/:roomId/member-peer-links/:id",
+    Effect.gen(function* () {
+      const { service, room, member, params } = yield* access(writers);
+      yield* service.memberPeerLinks.disconnect(room.id, member, params.id ?? "");
+      yield* service.changed(room.id);
+      return empty();
+    }),
+  ),
+  route(
+    "GET",
+    "/:roomId/agents",
+    Effect.gen(function* () {
+      const { service, room, member } = yield* access();
+      return yield* json(yield* service.store.agents(room.id, member.role === "owner", member.id));
+    }),
+  ),
+  route(
     "POST",
     "/:roomId/agents",
     Effect.gen(function* () {
@@ -315,12 +354,7 @@ const routes = Layer.mergeAll(
     Effect.gen(function* () {
       const { service, room, params, member } = yield* access(writers);
       const { enabled } = yield* read(RoomAgentToggle);
-      const [updated] = yield* service.store.sql`UPDATE room_agents
-        SET disabled_at = ${enabled ? null : now()}
-        WHERE room_id = ${room.id} AND id = ${params.id ?? ""}
-          AND (owner_member_id = ${member.id} OR (${member.role} = 'owner' AND owner_member_id IS NULL))
-        RETURNING id`;
-      if (!updated) return yield* new RoomError({ status: 403, message: "Agent access denied." });
+      yield* service.toggleAgent(room.id, member, params.id ?? "", enabled);
       yield* service.changed(room.id);
       return empty();
     }),

@@ -284,4 +284,31 @@ export const ensureRoomsSchema = Effect.gen(function* () {
       }),
     );
   }
+
+  if (!applied.has(5)) {
+    const appliedAt = DateTime.formatIso(yield* DateTime.now);
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`CREATE TABLE IF NOT EXISTS room_member_peer_links (
+          id TEXT PRIMARY KEY,
+          room_id TEXT NOT NULL REFERENCES rooms(id),
+          member_id TEXT NOT NULL REFERENCES room_members(id),
+          environment_id TEXT NOT NULL,
+          label TEXT NOT NULL,
+          url TEXT NOT NULL,
+          access TEXT NOT NULL,
+          secret_reference TEXT NOT NULL,
+          linked_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          last_reached_at TEXT,
+          last_error TEXT,
+          UNIQUE (room_id, member_id, environment_id)
+        )`;
+        yield* sql`CREATE INDEX IF NOT EXISTS room_member_peer_links_room_member
+          ON room_member_peer_links(room_id, member_id)`;
+        yield* sql`INSERT OR IGNORE INTO rooms_schema_migrations (id, name, applied_at)
+          VALUES (5, 'RoomMemberPeerLinks', ${appliedAt})`;
+      }),
+    );
+  }
 });

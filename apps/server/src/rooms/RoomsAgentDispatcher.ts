@@ -62,7 +62,7 @@ const roomPrompt = (
 export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(function* (
   store: RoomsStore,
   publish: (event: RoomStreamEvent) => Effect.Effect<void>,
-  peers: Effect.Success<typeof makeRoomsPeerAgents>,
+  peers: Effect.Success<ReturnType<typeof makeRoomsPeerAgents>>,
 ) {
   const runner = yield* makeByokOpenAiRunner;
   const orchestrator = yield* OrchestratorV2;
@@ -79,6 +79,7 @@ export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(fu
         mentions.has(agent.handle) &&
         (agent.ownerMemberId === null || agent.ownerMemberId === member.id) &&
         (agent.sourceKind === "byok_openai" ||
+          (agent.sourceKind === "peer_provider" && agent.ownerMemberId === member.id) ||
           (member.role === "owner" && agent.ownerMemberId === member.id)),
     );
 
@@ -137,7 +138,7 @@ export const makeRoomsAgentDispatcher = Effect.fn("makeRoomsAgentDispatcher")(fu
               replyToMessageId: message.id,
               delta: "",
             });
-            const result = yield* peers.run(store, agent, message, yield* prompt).pipe(
+            const result = yield* peers.run(store, member, agent, message, yield* prompt).pipe(
               Effect.orElseSucceed(() => ({
                 reply: "The linked machine is unavailable or refused this turn.",
                 threadId: null,

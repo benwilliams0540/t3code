@@ -253,19 +253,24 @@ export function RoomTimeline({
             const isAgent = message.authorKind === "agent";
             const isSystem = message.authorKind === "system";
             const isRunning = Boolean(isAgent && message.linkedThreadId && !message.linkedRunId);
-            const isPersonal =
-              isAgent && isPersonalByok(agents.find((agent) => agent.id === message.authorId));
-            const threadLink = owner && environmentId && message.linkedThreadId && (
-              <Link
-                to="/$environmentId/$threadId"
-                params={{
-                  environmentId: message.linkedEnvironmentId ?? environmentId,
-                  threadId: message.linkedThreadId,
-                }}
-              >
-                {gt`Open Live Thread ↗`}
-              </Link>
-            );
+            const authorAgent = isAgent
+              ? agents.find((agent) => agent.id === message.authorId)
+              : undefined;
+            const isPersonal = isAgent && isPersonalByok(authorAgent);
+            const threadLink = owner &&
+              environmentId &&
+              message.linkedThreadId &&
+              (isSystem || authorAgent?.ownerMemberId === member.id) && (
+                <Link
+                  to="/$environmentId/$threadId"
+                  params={{
+                    environmentId: message.linkedEnvironmentId ?? environmentId,
+                    threadId: message.linkedThreadId,
+                  }}
+                >
+                  {gt`Open Live Thread ↗`}
+                </Link>
+              );
             // Work events are markers in the conversation, not something a person or agent said.
             if (isSystem) {
               return (
