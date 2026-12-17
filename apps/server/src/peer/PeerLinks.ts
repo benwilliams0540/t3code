@@ -46,13 +46,13 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
-const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
+export const PeerHttpApi = HttpApi.make(EnvironmentHttpApi.identifier)
   .add(EnvironmentHttpApi.groups.metadata)
   .add(EnvironmentHttpApi.groups.mcpOAuth)
   .annotateMerge(EnvironmentHttpApi.annotations);
 
 /** The redirect registered for a link. Nothing ever listens there: the code comes back in the response. */
-const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
+export const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
 /**
  * How long a peer's descriptor or MCP handshake may take before a route counts
  * as unreachable. A tailnet or relayed route to a machine that is waking up takes longer.
@@ -179,7 +179,7 @@ const failStorage = (cause: unknown) =>
  * code and then the link's token travel to it, so plain http is accepted only
  * where the network already encrypts: this machine, or a Tailscale address.
  */
-const peerOrigin = (url: string) => {
+export const peerOrigin = (url: string) => {
   const parsed = URL.parse(url);
   if (parsed === null || (parsed.protocol !== "https:" && parsed.protocol !== "http:")) {
     return Effect.fail(
@@ -212,7 +212,7 @@ const connectionCode = (cause: unknown) =>
     .find(Predicate.isString);
 
 /** Why `origin` did not answer as T3 Code, short enough for a toast. Never echoes a body. */
-const probeFailure = (
+export const probeFailure = (
   origin: string,
   error: HttpClientError.HttpClientError | Schema.SchemaError | Cause.TimeoutError,
   timeout: Duration.Duration,
@@ -244,7 +244,7 @@ export const LoopbackHost = Context.Reference<(host: string) => boolean>(
 );
 
 /** Whether a peer holds a linked agent to its limits and keeps its work within its link. */
-const linkLimitsHold = (peer: { readonly capabilities: ExecutionEnvironmentCapabilities }) =>
+export const linkLimitsHold = (peer: { readonly capabilities: ExecutionEnvironmentCapabilities }) =>
   peer.capabilities.mcpModeLimitHeader === true && peer.capabilities.linkFence === true;
 
 const make = Effect.gen(function* () {

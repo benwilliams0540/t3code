@@ -1,11 +1,13 @@
 // @effect-diagnostics nodeBuiltinImport:off - Room and invite ids come from node:crypto, as in the rest of Rooms.
 import * as NodeCrypto from "node:crypto";
 import type {
+  Room,
   RoomAgentCreate,
   RoomChannelCreate,
   RoomCreate,
   RoomInviteCreate,
   RoomMember,
+  RoomMemberPeerLinkCreate,
   RoomMessageCreate,
   RoomRedeem,
   RoomStreamEvent,
@@ -14,6 +16,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Scope from "effect/Scope";
@@ -25,6 +28,7 @@ import { makeRoomsAgentDispatcher } from "./RoomsAgentDispatcher.ts";
 import { hashToken, makeRoomPrincipalResolver } from "./RoomsAuth.ts";
 import { RoomError } from "./RoomsError.ts";
 import { makeRoomsIssueThreads } from "./RoomsIssueThreads.ts";
+import { makeRoomsMemberPeerLinks, memberPeerAccessAllowsCeiling } from "./RoomsMemberPeerLinks.ts";
 import { makeRoomsPeerAgents } from "./RoomsPeerAgents.ts";
 import { makeRoomsStore, now } from "./RoomsStore.ts";
 import { makeRoomsWork } from "./RoomsWork.ts";
@@ -39,9 +43,10 @@ const make = Effect.gen(function* () {
   const scope = yield* Scope.Scope;
   const events = yield* PubSub.sliding<RoomStreamEvent>(256);
   const publish = (event: RoomStreamEvent) => PubSub.publish(events, event).pipe(Effect.asVoid);
-  const peers = yield* makeRoomsPeerAgents;
+  const memberPeers = yield* makeRoomsMemberPeerLinks(store);
+  const peers = yield* makeRoomsPeerAgents(memberPeers);
   const dispatch = yield* makeRoomsAgentDispatcher(store, publish, peers);
-  const work = yield* makeRoomsWork(store);
+  const work = yield* makeRoomsWork(store, memberPeers);
   const { sql } = store;
 
   const providers = Effect.gen(function* () {
@@ -155,10 +160,10 @@ const make = Effect.gen(function* () {
     if (member.role === "viewer") {
       return yield* new RoomError({ status: 403, message: "Agent access denied." });
     }
-    if (input.sourceKind !== "byok_openai" && member.role !== "owner") {
+    if (input.sourceKind === "local_provider" && member.role !== "owner") {
       return yield* new RoomError({
         status: 403,
-        message: "Only the room host can add provider agents.",
+        message: "Only the room host can add local provider agents.",
       });
     }
     if (input.sourceKind === "byok_openai" && member.role !== "owner" && input.baseURL) {
@@ -192,9 +197,40 @@ const make = Effect.gen(function* () {
         });
       }
     } else if (input.sourceKind === "peer_provider") {
-      const peer = (yield* peers.discover).find(
-        (entry) => entry.environmentId === input.environmentId,
-      );
+      let peer:
+        | {
+            readonly environmentId: string;
+            readonly projects: ReadonlyArray<{ readonly id: string }>;
+            readonly providers: ReadonlyArray<{
+              readonly id: string;
+              readonly models: ReadonlyArray<{ readonly id: string }>;
+            }>;
+          }
+        | undefined;
+      if (member.role === "owner") {
+        peer = (yield* peers.discover).find((entry) => entry.environmentId === input.environmentId);
+      } else {
+        const [ownedLink] = yield* store.memberPeerLinkByEnv(
+          member.roomId,
+          member.id,
+          input.environmentId,
+        );
+        if (!ownedLink) {
+          return yield* new RoomError({
+            status: 403,
+            message: "Linked machine is not connected to your account.",
+          });
+        }
+        if (!memberPeerAccessAllowsCeiling(ownedLink.access, ceiling)) {
+          return yield* new RoomError({
+            status: 400,
+            message: "Runtime ceiling exceeds this linked machine's paired access.",
+          });
+        }
+        peer = (yield* memberPeers.discover(member.roomId, member.id)).find(
+          (entry) => entry.environmentId === input.environmentId,
+        );
+      }
       if (
         ceiling === "read_only" ||
         !peer?.projects.some((project) => project.id === input.remoteProjectId) ||
@@ -282,6 +318,57 @@ const make = Effect.gen(function* () {
       }),
     );
     if (agent.ref) yield* secrets.remove(agent.ref);
+  });
+
+  const toggleAgent = Effect.fn("toggleRoomAgent")(function* (
+    roomId: string,
+    member: RoomMember,
+    id: string,
+    enabled: boolean,
+  ) {
+    const [agent] = yield* sql<{
+      ownerMemberId: string | null;
+      sourceKind: string;
+      environmentId: string | null;
+    }>`SELECT owner_member_id AS ownerMemberId, source_kind AS sourceKind, environment_id AS environmentId
+      FROM room_agents WHERE room_id = ${roomId} AND id = ${id}`;
+    const allowed =
+      agent !== undefined &&
+      (agent.ownerMemberId === member.id ||
+        (member.role === "owner" && agent.ownerMemberId === null));
+    if (!allowed) return yield* new RoomError({ status: 403, message: "Agent access denied." });
+    if (
+      enabled &&
+      agent.sourceKind === "peer_provider" &&
+      member.role !== "owner" &&
+      agent.environmentId !== null
+    ) {
+      const [ownedLink] = yield* store.memberPeerLinkByEnv(roomId, member.id, agent.environmentId);
+      if (!ownedLink) {
+        return yield* new RoomError({
+          status: 400,
+          message: "Reconnect your linked machine before enabling this agent.",
+        });
+      }
+    }
+    yield* sql`UPDATE room_agents SET disabled_at = ${enabled ? null : now()}
+      WHERE room_id = ${roomId} AND id = ${id}`;
+  });
+
+  const revokeMember = Effect.fn("revokeRoomMember")(function* (
+    roomId: string,
+    actor: RoomMember,
+    targetMemberId: string,
+  ) {
+    const [revoked] = yield* sql<{
+      id: string;
+    }>`UPDATE room_members SET revoked_at = ${now()}, session_token_hash = NULL
+      WHERE room_id = ${roomId} AND id = ${targetMemberId} AND revoked_at IS NULL AND role != 'owner'
+        AND (${actor.role} = 'owner' OR role != 'admin')
+      RETURNING id`;
+    if (revoked) {
+      yield* memberPeers.cleanupForMember(roomId, revoked.id);
+    }
   });
 
   const post = Effect.fn("postRoomMessage")(function* (
@@ -377,13 +464,22 @@ const make = Effect.gen(function* () {
     auth,
     providers,
     peerProviders: peers.discover,
+    memberPeerLinks: {
+      list: (roomId: string, memberId: string) => memberPeers.discover(roomId, memberId),
+      connect: (room: Room, member: RoomMember, input: RoomMemberPeerLinkCreate) =>
+        memberPeers.connect(room, member, input),
+      disconnect: (roomId: string, member: RoomMember, linkId: string) =>
+        memberPeers.disconnect(roomId, member, linkId),
+    },
     changed: (roomId: string) => publish({ type: "room.changed", roomId }),
     createRoom,
     createChannel,
     createInvite,
     redeem,
     addAgent,
+    toggleAgent,
     deleteAgent,
+    revokeMember,
     post,
     stream,
     startIssueThread: issueThreads.start,
@@ -395,4 +491,4 @@ const make = Effect.gen(function* () {
 export class RoomsService extends Context.Service<RoomsService, Effect.Success<typeof make>>()(
   "t3/rooms/RoomsService",
 ) {}
-export const layer = Layer.effect(RoomsService, make);
+export const layer = Layer.effect(RoomsService, make).pipe(Layer.provide(FetchHttpClient.layer));

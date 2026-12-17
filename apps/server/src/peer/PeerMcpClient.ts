@@ -152,11 +152,21 @@ const responseJson = (contentType: string | undefined, text: string) =>
         .join("")
     : text;
 
-const make = Effect.gen(function* () {
-  const links = yield* PeerLinks.PeerLinks;
+export interface PeerMcpEndpoint {
+  readonly url: string;
+  readonly token: string;
+  readonly expiresAt: DateTime.Utc;
+}
+
+export interface PeerMcpCallHooks {
+  readonly onExpiry?: (expiresAt: DateTime.Utc) => Effect.Effect<void>;
+  readonly onOutcome?: (outcome: { readonly error: string | null }) => Effect.Effect<void>;
+}
+
+export const makePeerMcpCaller = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
-  const environment = yield* ServerEnvironment.ServerEnvironment;
-  // One MCP session per peer and address, reused across calls. The peer keeps
+  const environment = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  // One MCP session per caller key and address, reused across calls. The peer keeps
   // sessions in memory, so a restart there answers 404 and we start a new one.
   const sessions = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
@@ -174,28 +184,33 @@ const make = Effect.gen(function* () {
 
   // A peer that renews a used link says when it now ends; one that does not sends nothing.
   const recordLinkExpiry = (
-    link: PeerLinks.ResolvedPeerLink["link"],
+    endpoint: PeerMcpEndpoint,
     headers: Readonly<Record<string, string>>,
+    onExpiry?: (expiresAt: DateTime.Utc) => Effect.Effect<void>,
   ) =>
-    Option.match(
-      Option.filter(
-        Option.flatMap(
-          Option.fromNullishOr(headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
-          DateTime.make,
-        ),
-        (expiresAt) => !DateTime.Equivalence(expiresAt, link.expiresAt),
-      ),
-      {
-        onNone: () => Effect.void,
-        onSome: (expiresAt) => links.recordExpiry(link.environmentId, expiresAt),
-      },
-    );
+    onExpiry === undefined
+      ? Effect.void
+      : Option.match(
+          Option.filter(
+            Option.flatMap(
+              Option.fromNullishOr(headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
+              DateTime.make,
+            ),
+            (expiresAt) => !DateTime.Equivalence(expiresAt, endpoint.expiresAt),
+          ),
+          {
+            onNone: () => Effect.void,
+            onSome: (expiresAt) => onExpiry(expiresAt),
+          },
+        );
 
   const openSession = Effect.fn("PeerMcpClient.openSession")(
     function* (
-      { link, url, token }: PeerLinks.ResolvedPeerLink,
+      endpoint: PeerMcpEndpoint,
       limitHeader: Record<string, string>,
+      onExpiry?: (expiresAt: DateTime.Utc) => Effect.Effect<void>,
     ) {
+      const { url, token } = endpoint;
       const initialized = yield* post(
         url,
         token,
@@ -225,7 +240,7 @@ const make = Effect.gen(function* () {
               : `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
         });
       }
-      yield* recordLinkExpiry(link, initialized.headers);
+      yield* recordLinkExpiry(endpoint, initialized.headers, onExpiry);
       const notified = yield* post(
         url,
         token,
@@ -248,9 +263,18 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
-    function* (input) {
-      const resolved = yield* links.resolve(input.environmentId);
+  const callEndpoint = Effect.fn("PeerMcpClient.callEndpoint")(
+    function* <S extends Schema.Decoder<unknown>>(input: {
+      readonly sessionScopeKey: string;
+      readonly resolve: Effect.Effect<PeerMcpEndpoint, PeerLinkError>;
+      readonly tool: string;
+      readonly arguments: Record<string, unknown>;
+      readonly limits: PeerCallLimits;
+      readonly sender?: OrchestrationV2LinkedSender;
+      readonly success: S;
+      readonly hooks?: PeerMcpCallHooks;
+    }) {
+      const resolved = yield* input.resolve;
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };
@@ -269,12 +293,15 @@ const make = Effect.gen(function* () {
                 .join("/"),
             };
       // The peer keeps the name this environment paired with; this one follows a rename.
+      const hostLabel = Option.isSome(environment)
+        ? (yield* environment.value.getDescriptor).label
+        : "T3 Code";
       const labelHeader = {
         [McpInvocationContext.LINK_LABEL_HEADER]: encodeURIComponent(
-          `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${(yield* environment.getDescriptor).label}`.toWellFormed(),
+          `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${hostLabel}`.toWellFormed(),
         ),
       };
-      const sessionKey = `${input.environmentId} ${resolved.url}`;
+      const sessionKey = `${input.sessionScopeKey} ${resolved.url}`;
       const callOnce = (sessionId: string) =>
         post(
           resolved.url,
@@ -294,18 +321,24 @@ const make = Effect.gen(function* () {
           },
         );
       const existing = (yield* Ref.get(sessions)).get(sessionKey);
-      const sessionId = existing ?? (yield* openSession(resolved, limitHeader));
+      const sessionId =
+        existing ?? (yield* openSession(resolved, limitHeader, input.hooks?.onExpiry));
       // The initialized session outlives a tool request, including a long wait or cancellation.
       if (existing === undefined) {
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, sessionId));
       }
       let response = yield* callOnce(sessionId);
       if (response.status === 404) {
-        const renewed = yield* openSession(resolved, limitHeader);
+        const renewed = yield* openSession(resolved, limitHeader, input.hooks?.onExpiry);
         yield* Ref.update(sessions, (current) => new Map(current).set(sessionKey, renewed));
         response = yield* callOnce(renewed);
       }
       if (response.status === 401) {
+        yield* Ref.update(sessions, (current) => {
+          const next = new Map(current);
+          next.delete(sessionKey);
+          return next;
+        });
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message:
@@ -322,7 +355,7 @@ const make = Effect.gen(function* () {
           message: `The linked environment answered HTTP ${response.status}.`,
         });
       }
-      yield* recordLinkExpiry(resolved.link, response.headers);
+      yield* recordLinkExpiry(resolved, response.headers, input.hooks?.onExpiry);
       const body = yield* decodeToolCallResponse(
         responseJson(response.headers["content-type"], yield* response.text),
       ).pipe(
@@ -379,15 +412,20 @@ const make = Effect.gen(function* () {
         Effect.tapError((error) =>
           // Listing checks again whether the peer answers, so a stored
           // "did not answer" would only outlast the peer waking up.
+          input.hooks?.onOutcome === undefined ||
           error._tag === "HttpClientError" ||
           error._tag === "PeerSessionNotStarted" ||
           error._tag === "PeerGatewayError" ||
           (error._tag === "PeerLinkError" && error.reason === "unreachable")
             ? Effect.void
-            : links.recordOutcome(input.environmentId, { error: error.message }),
+            : input.hooks.onOutcome({ error: error.message }),
         ),
         // A refusal is still an answer: the link works, so only this call fails.
-        Effect.tap(() => links.recordOutcome(input.environmentId, { error: null })),
+        Effect.tap(() =>
+          input.hooks?.onOutcome === undefined
+            ? Effect.void
+            : input.hooks.onOutcome({ error: null }),
+        ),
         Effect.catchTags({
           PeerLinkError: (error) => Effect.fail(fromLinkError(error)),
           PeerSessionNotStarted: () => Effect.fail(transportFailure.sessionNotStarted),
@@ -399,6 +437,44 @@ const make = Effect.gen(function* () {
         Effect.flatMap(Effect.fromResult),
       ),
   );
+
+  const dropSession = (sessionScopeKey: string) =>
+    Ref.update(sessions, (current) => {
+      const next = new Map<string, string>();
+      const prefix = `${sessionScopeKey} `;
+      for (const [key, value] of current) {
+        if (!key.startsWith(prefix)) next.set(key, value);
+      }
+      return next;
+    });
+
+  return { callEndpoint, dropSession };
+});
+
+const make = Effect.gen(function* () {
+  const links = yield* PeerLinks.PeerLinks;
+  const caller = yield* makePeerMcpCaller;
+
+  const call: PeerMcpClient["Service"]["call"] = (input) =>
+    caller.callEndpoint({
+      sessionScopeKey: input.environmentId,
+      resolve: links.resolve(input.environmentId).pipe(
+        Effect.map((resolved) => ({
+          url: resolved.url,
+          token: resolved.token,
+          expiresAt: resolved.link.expiresAt,
+        })),
+      ),
+      tool: input.tool,
+      arguments: input.arguments,
+      limits: input.limits,
+      ...(input.sender === undefined ? {} : { sender: input.sender }),
+      success: input.success,
+      hooks: {
+        onExpiry: (expiresAt) => links.recordExpiry(input.environmentId, expiresAt),
+        onOutcome: (outcome) => links.recordOutcome(input.environmentId, outcome),
+      },
+    });
 
   return PeerMcpClient.of({ call });
 });

@@ -201,7 +201,7 @@ it("connects invited members, enforces own-agent boundaries, streams chat and ag
 
   const environments = authLayer.pipe(
     Layer.provide(ManagedPolicy.layerTest()),
-    Layer.provide(ServerEnvironment.layerIdentity),
+    Layer.provideMerge(ServerEnvironment.layerIdentity),
   );
   const app = HttpRouter.toWebHandler(
     Layer.mergeAll(

@@ -16,6 +16,7 @@ import * as Result from "effect/Result";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import { PeerLinks } from "../peer/PeerLinks.ts";
 import { extractThreadPr } from "./RoomsIssueThreads.ts";
+import type { RoomsMemberPeerLinks } from "./RoomsMemberPeerLinks.ts";
 import { now, type RoomsStore } from "./RoomsStore.ts";
 
 function mapShellWorkStatus(shell: OrchestrationV2ThreadShell): RoomWorkStatus {
@@ -63,7 +64,10 @@ function describePendingRequest(request: OrchestrationV2PendingRuntimeRequestSum
   }
 }
 
-export const makeRoomsWork = Effect.fn("makeRoomsWork")(function* (store: RoomsStore) {
+export const makeRoomsWork = Effect.fn("makeRoomsWork")(function* (
+  store: RoomsStore,
+  memberPeers: RoomsMemberPeerLinks,
+) {
   const orchestrator = yield* OrchestratorV2;
   const peerLinks = yield* PeerLinks;
 
@@ -92,16 +96,37 @@ export const makeRoomsWork = Effect.fn("makeRoomsWork")(function* (store: RoomsS
         agent.environmentId !== null,
     );
     if (ownedPeerAgents.length > 0) {
-      const enabled = yield* peerLinks.enabled.pipe(Effect.orElseSucceed(() => false));
-      if (!enabled) {
-        markUnavailable("Linked machine status is unavailable.");
+      if (viewer.role === "owner") {
+        const enabled = yield* peerLinks.enabled.pipe(Effect.orElseSucceed(() => false));
+        if (!enabled) {
+          markUnavailable("Linked machine status is unavailable.");
+        } else {
+          const listed = yield* peerLinks.list.pipe(Effect.result);
+          if (Result.isFailure(listed)) {
+            markUnavailable("Could not reach linked machine status.");
+          } else {
+            for (const peer of listed.success) {
+              peerEnvStatus.set(peer.environmentId, peer.status);
+            }
+            for (const agent of ownedPeerAgents) {
+              const status = peerEnvStatus.get(agent.environmentId!);
+              if (status !== "reachable") {
+                markUnavailable(
+                  status === "expired"
+                    ? "A linked machine session expired; pending items cannot be confirmed."
+                    : "A linked machine is offline; pending items cannot be confirmed.",
+                );
+              }
+            }
+          }
+        }
       } else {
-        const listed = yield* peerLinks.list.pipe(Effect.result);
+        const listed = yield* memberPeers.statuses(room.id, viewer.id).pipe(Effect.result);
         if (Result.isFailure(listed)) {
           markUnavailable("Could not reach linked machine status.");
         } else {
-          for (const peer of listed.success) {
-            peerEnvStatus.set(peer.environmentId, peer.status);
+          for (const [envId, status] of listed.success) {
+            peerEnvStatus.set(envId, status);
           }
           for (const agent of ownedPeerAgents) {
             const status = peerEnvStatus.get(agent.environmentId!);

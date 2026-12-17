@@ -5,6 +5,7 @@ import {
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
   type RoomAgent,
+  type RoomMember,
   type RoomMessage,
   type RoomPeerProvider,
 } from "@t3tools/contracts";
@@ -14,6 +15,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import { PeerLinks } from "../peer/PeerLinks.ts";
 import { PeerMcpClient } from "../peer/PeerMcpClient.ts";
+import type { RoomsMemberPeerLinks } from "./RoomsMemberPeerLinks.ts";
 import { now, type RoomsStore } from "./RoomsStore.ts";
 
 class RoomPeerAgentError extends Schema.TaggedError<RoomPeerAgentError>()("RoomPeerAgentError", {
@@ -26,11 +28,13 @@ const modes = {
   auto: "auto",
 } as const;
 
-export const makeRoomsPeerAgents = Effect.gen(function* () {
+export const makeRoomsPeerAgents = Effect.fn("makeRoomsPeerAgents")(function* (
+  memberPeers: RoomsMemberPeerLinks,
+) {
   const links = yield* PeerLinks;
   const client = yield* PeerMcpClient;
   const launchLock = yield* KeyedLock.make<string>();
-  const call = <S extends Schema.Decoder<unknown>>(
+  const callHost = <S extends Schema.Decoder<unknown>>(
     environmentId: string,
     tool: string,
     success: S,
@@ -65,8 +69,8 @@ export const makeRoomsPeerAgents = Effect.gen(function* () {
         const id = peer.environmentId;
         return Effect.all(
           [
-            call(id, "orchestrator_capabilities", OrchestratorMcpCapabilitiesResult, {}),
-            call(id, "t3_project_list", ProjectToolkit.tools.t3_project_list.successSchema, {
+            callHost(id, "orchestrator_capabilities", OrchestratorMcpCapabilitiesResult, {}),
+            callHost(id, "t3_project_list", ProjectToolkit.tools.t3_project_list.successSchema, {
               limit: 100,
             }),
           ],
@@ -91,24 +95,39 @@ export const makeRoomsPeerAgents = Effect.gen(function* () {
 
   const run = Effect.fn("RoomsPeerAgents.run")(function* (
     store: RoomsStore,
+    member: RoomMember,
     agent: RoomAgent,
     message: RoomMessage,
     prompt: string,
   ) {
     const { environmentId, remoteProjectId, providerInstanceId, runtimeModeCeiling } = agent;
     if (
+      agent.ownerMemberId !== member.id ||
       !environmentId ||
       !remoteProjectId ||
       !providerInstanceId ||
-      runtimeModeCeiling === "read_only" ||
-      !(yield* links.enabled)
+      runtimeModeCeiling === "read_only"
     ) {
+      return yield* new RoomPeerAgentError({ message: "Peer agent unavailable." });
+    }
+    const isHostPeer = member.role === "owner";
+    if (isHostPeer && !(yield* links.enabled)) {
       return yield* new RoomPeerAgentError({ message: "Peer agent unavailable." });
     }
     const mode = modes[runtimeModeCeiling];
     const { sql } = store;
     const { roomId, channelId } = message;
     const agentId = agent.id;
+    const callTool = <S extends Schema.Decoder<unknown>>(
+      tool: string,
+      success: S,
+      args: Record<string, unknown>,
+      timeout = 10000,
+    ) =>
+      isHostPeer
+        ? callHost(environmentId, tool, success, args, mode, timeout)
+        : memberPeers.call(roomId, member.id, environmentId, tool, success, args, mode, timeout);
+
     const threadId = yield* launchLock.withLock(
       `room:${roomId}:${channelId}:${agentId}`,
       Effect.gen(function* () {
@@ -117,8 +136,7 @@ export const makeRoomsPeerAgents = Effect.gen(function* () {
         FROM room_peer_thread_bindings WHERE room_id = ${roomId}
         AND channel_id = ${channelId} AND agent_id = ${agentId}`;
         if (binding?.environmentId === environmentId) return binding.threadId;
-        const launched = yield* call(
-          environmentId,
+        const launched = yield* callTool(
           "t3_thread_launch",
           ProjectToolkit.tools.t3_thread_launch.successSchema,
           {
@@ -129,7 +147,6 @@ export const makeRoomsPeerAgents = Effect.gen(function* () {
             generateTitle: false,
             clientRequestId: `room:${roomId}:${channelId}:${agentId}`,
           },
-          mode,
         );
         const timestamp = now();
         yield* sql`INSERT INTO room_peer_thread_bindings
@@ -141,22 +158,15 @@ export const makeRoomsPeerAgents = Effect.gen(function* () {
         return launched.threadId;
       }),
     );
-    const sent = yield* call(
-      environmentId,
-      "t3_thread_send",
-      OrchestratorMcpThreadSendResult,
-      {
-        threadId,
-        message: prompt,
-        mode: "queue",
-        clientRequestId: `room:${message.id}:${agentId}`,
-      },
-      mode,
-    );
+    const sent = yield* callTool("t3_thread_send", OrchestratorMcpThreadSendResult, {
+      threadId,
+      message: prompt,
+      mode: "queue",
+      clientRequestId: `room:${message.id}:${agentId}`,
+    });
     const runId = sent.runId;
     for (let attempt = 0; attempt < 4; attempt++) {
-      const waited = yield* call(
-        environmentId,
+      const waited = yield* callTool(
         "t3_thread_wait",
         OrchestratorMcpThreadWaitResult,
         {
@@ -164,22 +174,15 @@ export const makeRoomsPeerAgents = Effect.gen(function* () {
           runId,
           timeoutMs: 20000,
         },
-        mode,
         25000,
       );
       if (waited.timedOut) continue;
-      const result = yield* call(
-        environmentId,
-        "t3_thread_read",
-        OrchestratorMcpThreadReadResult,
-        {
-          threadId,
-          view: "messages",
-          limit: 100,
-          maxCharsPerItem: 16000,
-        },
-        mode,
-      );
+      const result = yield* callTool("t3_thread_read", OrchestratorMcpThreadReadResult, {
+        threadId,
+        view: "messages",
+        limit: 100,
+        maxCharsPerItem: 16000,
+      });
       const reply = result.items
         .filter((item) => item.runId === runId && item.type === "assistant_message")
         .map((item) => item.text)

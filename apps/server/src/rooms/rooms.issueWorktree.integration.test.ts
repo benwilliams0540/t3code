@@ -306,7 +306,7 @@ it("survives disconnect before confirmation with exactly one thread and worktree
 
   const layerEnvironments = authLayer.pipe(
     Layer.provide(ManagedPolicy.layerTest()),
-    Layer.provide(ServerEnvironment.layerIdentity),
+    Layer.provideMerge(ServerEnvironment.layerIdentity),
   );
 
   const loginRoute = HttpRouter.add(

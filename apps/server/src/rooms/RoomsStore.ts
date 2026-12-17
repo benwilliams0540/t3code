@@ -40,6 +40,21 @@ export interface StoredRoomIssueThread {
   readonly updatedAt: string;
 }
 
+export interface StoredRoomMemberPeerLink {
+  readonly id: string;
+  readonly roomId: string;
+  readonly memberId: string;
+  readonly environmentId: string;
+  readonly label: string;
+  readonly url: string;
+  readonly access: "approval-required" | "auto-accept-edits" | "auto";
+  readonly secretReference: string;
+  readonly linkedAt: string;
+  readonly expiresAt: string;
+  readonly lastReachedAt: string | null;
+  readonly lastError: string | null;
+}
+
 export interface StoredLinkedAgentTurn {
   readonly messageId: string;
   readonly channelId: string;
@@ -80,6 +95,9 @@ export const makeRoomsStore = Effect.gen(function* () {
   );
   const issueThreadFields = sql.literal(
     "id, room_id AS roomId, channel_id AS channelId, created_by_member_id AS createdByMemberId, client_request_id AS clientRequestId, project_id AS projectId, target_host AS targetHost, issue_tracker AS issueTracker, issue_host AS issueHost, issue_scope AS issueScope, issue_key AS issueKey, issue_url AS issueUrl, issue_title AS issueTitle, thread_id AS threadId, command_id AS commandId, branch, worktree_path AS worktreePath, pr_url AS prUrl, pr_number AS prNumber, pr_state AS prState, room_message_id AS roomMessageId, status, created_at AS createdAt, updated_at AS updatedAt",
+  );
+  const memberPeerLinkFields = sql.literal(
+    "id, room_id AS roomId, member_id AS memberId, environment_id AS environmentId, label, url, access, secret_reference AS secretReference, linked_at AS linkedAt, expires_at AS expiresAt, last_reached_at AS lastReachedAt, last_error AS lastError",
   );
 
   return {
@@ -191,6 +209,17 @@ export const makeRoomsStore = Effect.gen(function* () {
       SELECT ${issueThreadFields} FROM room_issue_threads
       WHERE room_id = ${roomId}
       ORDER BY created_at DESC LIMIT 50`,
+    memberPeerLinks: (roomId: string, memberId: string) => sql<StoredRoomMemberPeerLink>`
+      SELECT ${memberPeerLinkFields} FROM room_member_peer_links
+      WHERE room_id = ${roomId} AND member_id = ${memberId}
+      ORDER BY label, environment_id`,
+    memberPeerLinkById: (roomId: string, id: string) => sql<StoredRoomMemberPeerLink>`
+      SELECT ${memberPeerLinkFields} FROM room_member_peer_links
+      WHERE room_id = ${roomId} AND id = ${id}`,
+    memberPeerLinkByEnv: (roomId: string, memberId: string, environmentId: string) =>
+      sql<StoredRoomMemberPeerLink>`
+      SELECT ${memberPeerLinkFields} FROM room_member_peer_links
+      WHERE room_id = ${roomId} AND member_id = ${memberId} AND environment_id = ${environmentId}`,
     linkedAgentTurns: (roomId: string) => sql<StoredLinkedAgentTurn>`
       SELECT m.id AS messageId, m.channel_id AS channelId, c.name AS channelName,
         m.author_id AS agentId, a.handle AS agentHandle,

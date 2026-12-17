@@ -5,6 +5,8 @@ import {
   RoomAgentCreate,
   RoomInviteCreate,
   RoomIssueThreadCreate,
+  RoomMemberPeerLink,
+  RoomMemberPeerLinkCreate,
   RoomMessageCreate,
   RoomStreamEvent,
   RoomWorkSnapshot,
@@ -16,6 +18,8 @@ const isRoomAgent = Schema.is(RoomAgent);
 const isRoomMessageCreate = Schema.is(RoomMessageCreate);
 const isRoomIssueThreadCreate = Schema.is(RoomIssueThreadCreate);
 const isRoomWorkSnapshot = Schema.is(RoomWorkSnapshot);
+const isRoomMemberPeerLinkCreate = Schema.is(RoomMemberPeerLinkCreate);
+const isRoomMemberPeerLink = Schema.is(RoomMemberPeerLink);
 const streamEventJson = Schema.fromJsonString(RoomStreamEvent);
 const encodeStreamEvent = Schema.encodeSync(streamEventJson);
 const decodeStreamEvent = Schema.decodeSync(streamEventJson);
@@ -91,6 +95,47 @@ it("validates invite roles, agent sources, ownership, messages and stream events
         unavailableReason: "Host offline",
         items: [],
       },
+    }),
+  ).toBe(true);
+  expect(
+    isRoomMemberPeerLinkCreate({
+      url: "https://ben-mac.example.ts.net",
+      pairingCode: "one-time-code",
+      access: "approval-required",
+    }),
+  ).toBe(true);
+  expect(
+    isRoomMemberPeerLinkCreate({
+      url: "https://ben-mac.example.ts.net",
+      pairingCode: "one-time-code",
+      access: "full-access",
+    }),
+  ).toBe(false);
+  expect(
+    isRoomMemberPeerLinkCreate({
+      url: "https://ben-mac.example.ts.net",
+      pairingCode: "one-time-code",
+      access: "read-only",
+    }),
+  ).toBe(false);
+  expect(
+    isRoomMemberPeerLink({
+      id: "link-1",
+      roomId: "room-1",
+      memberId: "member-1",
+      environmentId: "env-ben",
+      label: "benjamins-macbook-pro-2",
+      url: "https://ben-mac.example.ts.net",
+      access: "approval-required",
+      linkedAt: "2026-12-17T00:00:00.000Z",
+      expiresAt: "2026-12-18T00:00:00.000Z",
+      lastReachedAt: null,
+      lastError: null,
+      status: "reachable",
+      projects: [{ id: "proj-1", title: "App" }],
+      providers: [
+        { id: "codex", displayName: "Codex", models: [{ id: "gpt-5.1-codex", label: "Codex" }] },
+      ],
     }),
   ).toBe(true);
 });
