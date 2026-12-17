@@ -1,6 +1,8 @@
 import {
+  ROOM_ACCOUNT_COOKIE,
   ROOM_API_PREFIX,
   RoomAgentCreate,
+  RoomAuthStart,
   RoomChannelCreate,
   RoomCreate,
   RoomInviteCreate,
@@ -24,9 +26,23 @@ import { MaxBodySize } from "effect/http/HttpIncomingMessage";
 import { CloudManagedEndpointRuntime } from "../cloud/ManagedEndpointRuntime.ts";
 import { eventStreamResponse } from "../eventStreamResponse.ts";
 import { requestUrl } from "../requestUrl.ts";
-import { isCrossOriginBrowserRequest } from "./RoomsAuth.ts";
+import { hashToken, isCrossOriginBrowserRequest } from "./RoomsAuth.ts";
 import { RoomError, RoomsService, layer as serviceLayer } from "./RoomsService.ts";
 import { now } from "./RoomsStore.ts";
+import {
+  ROOM_AUTH_STATE_COOKIE,
+  buildAccountFromWorkOS,
+  buildAuthorizeUrl,
+  clearWorkosCookieOptions,
+  createPkcePair,
+  deriveRedirectUri,
+  encodePendingState,
+  exchangeCode,
+  parsePendingState,
+  sessionExpiryIso,
+  workosConfig,
+  workosCookieOptions,
+} from "./RoomsWorkOs.ts";
 
 const headers = { "cache-control": "no-store" };
 const json = (body: unknown, status = 200) => HttpServerResponse.json(body, { status, headers });
@@ -150,7 +166,30 @@ const routes = Layer.mergeAll(
       if (isCrossOriginBrowserRequest(request)) {
         return yield* new RoomError({ status: 403, message: "Room access denied." });
       }
-      const { roomId, memberId, token } = yield* service.redeem(yield* read(RoomRedeem));
+      const config = workosConfig();
+      const input = yield* read(RoomRedeem);
+      if (config !== null) {
+        const user = yield* service.auth.resolveUser(request);
+        if (!user) {
+          return yield* new RoomError({
+            status: 401,
+            message: "Sign in with WorkOS to join this room.",
+          });
+        }
+        const { roomId, memberId } = yield* service.redeemForUser(input.token, user);
+        yield* service.changed(roomId);
+        return yield* json({ roomId, memberId });
+      }
+      if (!input.displayName) {
+        return yield* new RoomError({
+          status: 400,
+          message: "Display name is required.",
+        });
+      }
+      const { roomId, memberId, token } = yield* service.redeem({
+        token: input.token,
+        displayName: input.displayName,
+      });
       yield* service.changed(roomId);
       const response = yield* json({ roomId, memberId });
       return yield* HttpServerResponse.setCookie(response, roomSessionCookieName(roomId), token, {
@@ -389,6 +428,165 @@ const routes = Layer.mergeAll(
     Effect.gen(function* () {
       const { service, member, channel, after } = yield* channelAccess();
       return eventStreamResponse(service.stream(member, channel.id, after), encode);
+    }),
+  ),
+  route(
+    "POST",
+    "/auth/start",
+    Effect.gen(function* () {
+      const config = workosConfig();
+      if (!config) {
+        return yield* new RoomError({
+          status: 400,
+          message: "WorkOS authentication is not configured.",
+        });
+      }
+      const service = yield* RoomsService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const input = yield* read(RoomAuthStart);
+      if (input.inviteToken) {
+        const valid = yield* service.auth.verify("invite", input.inviteToken);
+        if (!valid) {
+          return yield* new RoomError({ status: 403, message: "Invite is unavailable." });
+        }
+      }
+      const redirectUri = config.redirectUri ?? deriveRedirectUri(request);
+      if (!redirectUri) {
+        return yield* new RoomError({ status: 400, message: "Unable to determine callback URL." });
+      }
+      const { verifier, state, codeChallenge } = createPkcePair();
+      const authorizeUrl = buildAuthorizeUrl(config, state, codeChallenge, redirectUri);
+      const encodedPayload = encodePendingState({
+        state,
+        verifier,
+        redirectUri,
+        ...(input.roomId !== undefined ? { roomId: input.roomId } : {}),
+        ...(input.inviteToken !== undefined ? { inviteToken: input.inviteToken } : {}),
+      });
+      const signature = yield* service.auth.stateSigner.sign(encodedPayload);
+      const response = yield* json({ authorizeUrl });
+      return yield* HttpServerResponse.setCookie(
+        response,
+        ROOM_AUTH_STATE_COOKIE,
+        `${encodedPayload}.${signature}`,
+        workosCookieOptions,
+      );
+    }),
+  ),
+  route(
+    "GET",
+    "/auth/callback",
+    Effect.gen(function* () {
+      const config = workosConfig();
+      const service = yield* RoomsService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const stateCookie = request.cookies[ROOM_AUTH_STATE_COOKIE] ?? "";
+      const parsedUrl = Option.getOrUndefined(requestUrl(request));
+      const code = parsedUrl?.searchParams.get("code") ?? null;
+      const state = parsedUrl?.searchParams.get("state") ?? null;
+
+      const failRedirect = (target: string) =>
+        HttpServerResponse.setCookie(
+          HttpServerResponse.empty({
+            status: 302,
+            headers: { ...headers, location: `${target}?authError=1` },
+          }),
+          ROOM_AUTH_STATE_COOKIE,
+          "",
+          clearWorkosCookieOptions,
+        );
+
+      const match = /^([\w-]+)\.([\w-]+)$/.exec(stateCookie);
+      const pending =
+        match && (yield* service.auth.stateSigner.verify(match[1]!, match[2]!))
+          ? parsePendingState(match[1]!)
+          : null;
+      const initialTarget = pending?.roomId ? `/room/${encodeURIComponent(pending.roomId)}` : "/";
+
+      if (!config || !pending || !code || !state || pending.state !== state) {
+        return yield* failRedirect(initialTarget);
+      }
+
+      const complete = Effect.gen(function* () {
+        const workosUser = yield* Effect.tryPromise({
+          try: () => exchangeCode(config, code, pending.verifier),
+          catch: () => new RoomError({ status: 401, message: "WorkOS authentication failed." }),
+        });
+        const account = buildAccountFromWorkOS(workosUser);
+        const [user] = yield* service.store.upsertWorkOsUser({
+          workosUserId: workosUser.id,
+          ...account,
+        });
+        if (!user) {
+          return yield* new RoomError({ status: 500, message: "Failed to persist account." });
+        }
+        const accountToken = yield* service.auth.issue("account");
+        yield* service.store.createUserSession(
+          user.id,
+          hashToken(accountToken),
+          sessionExpiryIso(),
+        );
+        let redirectTarget = initialTarget;
+        if (pending.inviteToken) {
+          const redeemed = yield* service.redeemForUser(pending.inviteToken, user);
+          yield* service.changed(redeemed.roomId);
+          redirectTarget = `/room/${encodeURIComponent(redeemed.roomId)}`;
+        }
+        const cleared = yield* HttpServerResponse.setCookie(
+          HttpServerResponse.empty({
+            status: 302,
+            headers: { ...headers, location: redirectTarget },
+          }),
+          ROOM_AUTH_STATE_COOKIE,
+          "",
+          clearWorkosCookieOptions,
+        );
+        return yield* HttpServerResponse.setCookie(
+          cleared,
+          ROOM_ACCOUNT_COOKIE,
+          accountToken,
+          workosCookieOptions,
+        );
+      });
+
+      return yield* complete.pipe(Effect.catch(() => failRedirect(initialTarget)));
+    }),
+  ),
+  route(
+    "GET",
+    "/auth/session",
+    Effect.gen(function* () {
+      const service = yield* RoomsService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const workosEnabled = workosConfig() !== null;
+      if (isCrossOriginBrowserRequest(request)) {
+        return yield* json({ workosEnabled, user: null, rooms: [] });
+      }
+      const user = yield* service.auth.resolveUser(request);
+      const rooms = user ? yield* service.store.listUserRooms(user.id) : [];
+      return yield* json({
+        workosEnabled,
+        user: user ?? null,
+        rooms,
+      });
+    }),
+  ),
+  route(
+    "POST",
+    "/auth/logout",
+    Effect.gen(function* () {
+      const service = yield* RoomsService;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const token = request.cookies[ROOM_ACCOUNT_COOKIE];
+      if (token) {
+        yield* service.store.revokeUserSession(hashToken(token));
+      }
+      return yield* HttpServerResponse.setCookie(
+        empty(),
+        ROOM_ACCOUNT_COOKIE,
+        "",
+        clearWorkosCookieOptions,
+      );
     }),
   ),
 );

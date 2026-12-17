@@ -2,6 +2,8 @@ import type {
   EnvironmentId,
   Room,
   RoomAgent,
+  RoomAuthSession,
+  RoomAuthStartResult,
   RoomChannel,
   RoomInvite,
   RoomMember,
@@ -15,6 +17,8 @@ import {
   Bot,
   GitBranch,
   Hash,
+  LogIn,
+  LogOut,
   MessagesSquare,
   Plus,
   UserPlus,
@@ -332,55 +336,179 @@ export function GuestRoom({ roomId }: { roomId: string }) {
   );
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [session, setSession] = useState<RoomAuthSession | null>(null);
+  const [sessionError, setSessionError] = useState("");
+  const [authError] = useState(() =>
+    new URLSearchParams(location.search).get("authError")
+      ? gt`Sign-in failed. Open the invite link and try again.`
+      : "",
+  );
 
-  if (!invite) {
+  const refreshSession = () => {
+    void guestClient
+      .json<RoomAuthSession>("/auth/session")
+      .then((next) => {
+        setSessionError("");
+        setSession(next);
+      })
+      .catch((cause) => setSessionError(errorText(cause)));
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Load auth session on mount.
+  useEffect(() => {
+    if (authError) {
+      history.replaceState(history.state, "", location.pathname + location.hash);
+    }
+    refreshSession();
+  }, [authError, refreshSession]);
+
+  if (!session) {
     return (
       <div className={styles["rooms-standalone"]}>
-        <RoomView id={roomId} client={guestClient} />
+        <main className={styles["rooms-directory"]}>{sessionError || gt`Loading…`}</main>
       </div>
     );
   }
 
+  if (!session.workosEnabled) {
+    if (!invite) {
+      return (
+        <div className={styles["rooms-standalone"]}>
+          <RoomView id={roomId} client={guestClient} />
+        </div>
+      );
+    }
+
+    return (
+      <main className={`${styles["rooms"]} ${styles["rooms-claim"]}`}>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            setBusy(true);
+            setError("");
+            const displayName = String(new FormData(event.currentTarget).get("displayName")).trim();
+            void guestClient
+              .json<{ roomId: string }>("/redeem", "POST", { token: invite, displayName })
+              .then((result) => {
+                if (result.roomId !== roomId) {
+                  location.replace(`/room/${encodeURIComponent(result.roomId)}`);
+                  return;
+                }
+                history.replaceState(history.state, "", location.pathname);
+                setInvite(null);
+              })
+              .catch((cause) =>
+                setError(
+                  errorText(cause) === "Invite is unavailable."
+                    ? gt`This invite has expired, was revoked, or has been used. Ask for a new link.`
+                    : errorText(cause),
+                ),
+              )
+              .finally(() => setBusy(false));
+          }}
+        >
+          <MessagesSquare size={30} />
+          <h1>{gt`Join a room`}</h1>
+          <label>
+            {gt`Display name`}
+            <input name="displayName" required maxLength={256} autoFocus />
+          </label>
+          <button className={styles["rooms-primary"]} disabled={busy}>
+            {gt`Join room`}
+          </button>
+          {error && <p role="alert">{error}</p>}
+        </form>
+      </main>
+    );
+  }
+
+  if (!session.user) {
+    return (
+      <main className={`${styles["rooms"]} ${styles["rooms-claim"]}`}>
+        <div className={styles["rooms-workos-card"]}>
+          <MessagesSquare size={30} />
+          <h1>{invite ? gt`Join a room` : gt`Sign in`}</h1>
+          <p>{gt`Sign in with GitHub, Google, email, or passkey`}</p>
+          <button
+            className={styles["rooms-primary"]}
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setError("");
+              void guestClient
+                .json<RoomAuthStartResult>("/auth/start", "POST", {
+                  roomId,
+                  ...(invite ? { inviteToken: invite } : {}),
+                })
+                .then((result) => location.assign(result.authorizeUrl))
+                .catch((cause) => setError(errorText(cause)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            <LogIn size={16} /> {gt`Continue with WorkOS`}
+          </button>
+          {authError && <p role="alert">{authError}</p>}
+          {error && <p role="alert">{error}</p>}
+        </div>
+      </main>
+    );
+  }
+
+  if (invite) {
+    return (
+      <main className={`${styles["rooms"]} ${styles["rooms-claim"]}`}>
+        <div className={styles["rooms-workos-card"]}>
+          <MessagesSquare size={30} />
+          <h1>{gt`Join a room`}</h1>
+          <p>
+            {gt`Join as`} <strong>{session.user.displayName}</strong>
+            <br />
+            <small>{session.user.email}</small>
+          </p>
+          <button
+            className={styles["rooms-primary"]}
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setError("");
+              void guestClient
+                .json<{ roomId: string }>("/redeem", "POST", { token: invite })
+                .then((result) => {
+                  if (result.roomId !== roomId) {
+                    location.replace(`/room/${encodeURIComponent(result.roomId)}`);
+                    return;
+                  }
+                  history.replaceState(history.state, "", location.pathname);
+                  refreshSession();
+                  setInvite(null);
+                })
+                .catch((cause) => setError(errorText(cause)))
+                .finally(() => setBusy(false));
+            }}
+          >
+            {gt`Join room`}
+          </button>
+          {error && <p role="alert">{error}</p>}
+        </div>
+      </main>
+    );
+  }
+
   return (
-    <main className={`${styles["rooms"]} ${styles["rooms-claim"]}`}>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
+    <div className={styles["rooms-standalone"]}>
+      <RoomView
+        id={roomId}
+        client={guestClient}
+        authSession={session}
+        onLogout={() => {
           setBusy(true);
-          setError("");
-          const displayName = String(new FormData(event.currentTarget).get("displayName")).trim();
           void guestClient
-            .json<{ roomId: string }>("/redeem", "POST", { token: invite, displayName })
-            .then((result) => {
-              if (result.roomId !== roomId) {
-                location.replace(`/room/${encodeURIComponent(result.roomId)}`);
-                return;
-              }
-              history.replaceState(history.state, "", location.pathname);
-              setInvite(null);
-            })
-            .catch((cause) =>
-              setError(
-                errorText(cause) === "Invite is unavailable."
-                  ? gt`This invite has expired, was revoked, or has been used. Ask for a new link.`
-                  : errorText(cause),
-              ),
-            )
+            .json("/auth/logout", "POST")
+            .then(() => refreshSession())
             .finally(() => setBusy(false));
         }}
-      >
-        <MessagesSquare size={30} />
-        <h1>{gt`Join a room`}</h1>
-        <label>
-          {gt`Display name`}
-          <input name="displayName" required maxLength={256} autoFocus />
-        </label>
-        <button className={styles["rooms-primary"]} disabled={busy}>
-          {gt`Join room`}
-        </button>
-        {error && <p role="alert">{error}</p>}
-      </form>
-    </main>
+      />
+    </div>
   );
 }
 
@@ -390,12 +518,16 @@ function RoomView({
   environmentId,
   environmentLabel,
   back,
+  authSession,
+  onLogout,
 }: {
   id: string;
   client: RoomClient;
   environmentId?: EnvironmentId | null | undefined;
   environmentLabel?: string | undefined;
   back?: () => void;
+  authSession?: RoomAuthSession;
+  onLogout?: () => void;
 }) {
   const gt = useGT();
   const projects = useProjects();
@@ -545,6 +677,24 @@ function RoomView({
             <ArrowLeft size={15} /> {gt`All rooms`}
           </button>
         )}
+        {authSession && authSession.rooms.length > 1 && (
+          <>
+            <div className={styles["rooms-rail-label"]}>{gt`Rooms`}</div>
+            {authSession.rooms.map((entry) => (
+              <button
+                key={entry.id}
+                aria-current={entry.id === id ? "page" : undefined}
+                className={styles["rooms-channel"]}
+                onClick={() => {
+                  location.assign(`/room/${encodeURIComponent(entry.id)}`);
+                }}
+              >
+                <MessagesSquare size={16} />
+                {entry.name}
+              </button>
+            ))}
+          </>
+        )}
         <div className={styles["rooms-rail-label"]}>
           {gt`Channels`}
           {canManage && (
@@ -603,11 +753,30 @@ function RoomView({
           </button>
         ))}
         <div className={styles["rooms-identity"]}>
-          <span className={styles["rooms-avatar"]}>{member.displayName.slice(0, 1)}</span>
-          <div>
-            {member.displayName}
-            <small>{member.role}</small>
-          </div>
+          {authSession?.user ? (
+            <>
+              <span className={styles["rooms-avatar"]}>
+                {authSession.user.displayName.slice(0, 1)}
+              </span>
+              <div style={{ flex: 1 }}>
+                {authSession.user.displayName}
+                <small className={styles["rooms-identity-email"]}>{authSession.user.email}</small>
+              </div>
+              {onLogout && (
+                <button aria-label={gt`Sign out`} onClick={onLogout} style={{ padding: 4 }}>
+                  <LogOut size={15} />
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <span className={styles["rooms-avatar"]}>{member.displayName.slice(0, 1)}</span>
+              <div>
+                {member.displayName}
+                <small>{member.role}</small>
+              </div>
+            </>
+          )}
         </div>
       </aside>
       <section className={styles["rooms-main"]}>

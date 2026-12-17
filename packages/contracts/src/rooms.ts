@@ -71,7 +71,7 @@ export const RoomInvite = S.Struct({
 });
 export const RoomRedeem = S.Struct({
   token: S.String.check(S.isMaxLength(512)),
-  displayName: text,
+  displayName: S.optional(text),
 });
 export const RoomRoleUpdate = S.Struct({ role: RoomInviteRole });
 const agentFields = {
@@ -154,7 +154,30 @@ export const RoomStreamEvent = S.Union([
 ]);
 export const ROOM_API_PREFIX = "/api/rooms";
 export const roomSessionCookieName = (roomId: string) => `room_session_${roomId}`;
+export const ROOM_ACCOUNT_COOKIE = "room_account_session";
+export const RoomAccount = S.Struct({
+  id: text,
+  email: text,
+  displayName: text,
+  avatarUrl: S.NullOr(S.String),
+});
+export const RoomAuthSession = S.Struct({
+  workosEnabled: S.Boolean,
+  user: S.NullOr(RoomAccount),
+  rooms: S.Array(Room),
+});
+export const RoomAuthStart = S.Struct({
+  roomId: S.optional(text),
+  inviteToken: S.optional(S.String.check(S.isMaxLength(512))),
+});
+export const RoomAuthStartResult = S.Struct({
+  authorizeUrl: S.String,
+});
 export type Room = typeof Room.Type;
+export type RoomAccount = typeof RoomAccount.Type;
+export type RoomAuthSession = typeof RoomAuthSession.Type;
+export type RoomAuthStart = typeof RoomAuthStart.Type;
+export type RoomAuthStartResult = typeof RoomAuthStartResult.Type;
 export type RoomAgent = typeof RoomAgent.Type;
 export type RoomChannel = typeof RoomChannel.Type;
 export type RoomMember = typeof RoomMember.Type;

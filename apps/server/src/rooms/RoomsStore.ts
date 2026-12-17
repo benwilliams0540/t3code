@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import type {
   Room,
+  RoomAccount,
   RoomAgent,
   RoomChannel,
   RoomInvite,
@@ -208,6 +209,48 @@ export const makeRoomsStore = Effect.gen(function* () {
         AND m.author_kind = 'agent'
         AND m.linked_thread_id IS NOT NULL
       ORDER BY m.seq DESC LIMIT 50`,
+    upsertWorkOsUser: (input: {
+      workosUserId: string;
+      email: string;
+      displayName: string;
+      avatarUrl: string | null;
+    }) =>
+      sql<RoomAccount>`
+      INSERT INTO room_users (id, workos_user_id, email, display_name, avatar_url, created_at, updated_at)
+      VALUES (${NodeCrypto.randomUUID()}, ${input.workosUserId}, ${input.email},
+        ${input.displayName}, ${input.avatarUrl}, ${now()}, ${now()})
+      ON CONFLICT(workos_user_id) DO UPDATE SET
+        email = excluded.email,
+        display_name = excluded.display_name,
+        avatar_url = excluded.avatar_url,
+        updated_at = excluded.updated_at
+      RETURNING id, email, display_name AS displayName, avatar_url AS avatarUrl`,
+    createUserSession: (userId: string, tokenHash: string, expiresAt: string) =>
+      sql`INSERT INTO room_user_sessions (id, user_id, token_hash, created_at, expires_at)
+      VALUES (${NodeCrypto.randomUUID()}, ${userId}, ${tokenHash}, ${now()}, ${expiresAt})`,
+    userSession: (tokenHash: string) =>
+      sql<RoomAccount>`
+      SELECT u.id, u.email, u.display_name AS displayName, u.avatar_url AS avatarUrl
+      FROM room_user_sessions s
+      JOIN room_users u ON u.id = s.user_id
+      WHERE s.token_hash = ${tokenHash}
+        AND s.expires_at > ${now()}
+        AND s.revoked_at IS NULL`,
+    revokeUserSession: (tokenHash: string) =>
+      sql`UPDATE room_user_sessions SET revoked_at = ${now()} WHERE token_hash = ${tokenHash}`,
+    memberByUser: (roomId: string, userId: string) =>
+      sql<RoomMember>`
+      SELECT ${memberFields} FROM room_members
+      WHERE room_id = ${roomId} AND user_id = ${userId} AND revoked_at IS NULL`,
+    listUserRooms: (userId: string) =>
+      sql<Room>`
+      SELECT ${roomFields} FROM rooms
+      WHERE id IN (
+        SELECT room_id FROM room_members
+        WHERE user_id = ${userId} AND revoked_at IS NULL
+      )
+        AND archived_at IS NULL
+      ORDER BY created_at, rowid`,
   };
 });
 export type RoomsStore = Effect.Success<typeof makeRoomsStore>;

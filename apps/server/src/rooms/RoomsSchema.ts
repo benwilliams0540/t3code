@@ -284,4 +284,37 @@ export const ensureRoomsSchema = Effect.gen(function* () {
       }),
     );
   }
+
+  if (!applied.has(5)) {
+    const appliedAt = DateTime.formatIso(yield* DateTime.now);
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`CREATE TABLE IF NOT EXISTS room_users (
+          id TEXT PRIMARY KEY,
+          workos_user_id TEXT NOT NULL UNIQUE,
+          email TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          avatar_url TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )`;
+        yield* sql`CREATE TABLE IF NOT EXISTS room_user_sessions (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES room_users(id),
+          token_hash TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          revoked_at TEXT
+        )`;
+        if (!(yield* hasColumn(sql, "room_members", "user_id"))) {
+          yield* sql`ALTER TABLE room_members ADD COLUMN user_id TEXT REFERENCES room_users(id)`;
+        }
+        yield* sql`CREATE UNIQUE INDEX IF NOT EXISTS room_members_room_user_active
+          ON room_members(room_id, user_id)
+          WHERE user_id IS NOT NULL AND revoked_at IS NULL`;
+        yield* sql`INSERT OR IGNORE INTO rooms_schema_migrations (id, name, applied_at)
+          VALUES (5, 'RoomsWorkOsAccounts', ${appliedAt})`;
+      }),
+    );
+  }
 });

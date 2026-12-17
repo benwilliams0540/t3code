@@ -278,6 +278,31 @@
   display: block;
   text-transform: capitalize;
 }
+.rooms-identity small.rooms-identity-email {
+  text-transform: none;
+}
+
+.rooms-workos-card {
+  display: grid;
+  gap: 14px;
+  width: min(100%, 410px);
+  padding: 24px;
+  background: var(--card);
+  border: 1px solid var(--rooms-border);
+  border-radius: 12px;
+  box-shadow: var(--rooms-shadow-lg);
+  place-items: center;
+  text-align: center;
+}
+
+.rooms-workos-card h1 {
+  margin: 0;
+}
+
+.rooms-workos-card p {
+  margin: 0;
+  color: var(--muted-foreground);
+}
 
 .rooms-main {
   flex: 1;

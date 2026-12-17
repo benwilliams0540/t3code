@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Room and invite ids come from node:crypto, as in the rest of Rooms.
 import * as NodeCrypto from "node:crypto";
 import type {
+  RoomAccount,
   RoomAgentCreate,
   RoomChannelCreate,
   RoomCreate,
@@ -141,8 +142,45 @@ const make = Effect.gen(function* () {
           return yield* new RoomError({ status: 403, message: "Invite is unavailable." });
         const id = NodeCrypto.randomUUID();
         yield* sql`INSERT INTO room_members (id, room_id, display_name, role, session_token_hash, invited_by, joined_at)
-        VALUES (${id}, ${invite.roomId}, ${input.displayName}, ${invite.role}, ${hashToken(token)}, ${invite.createdBy}, ${now()})`;
+        VALUES (${id}, ${invite.roomId}, ${input.displayName || "Member"}, ${invite.role}, ${hashToken(token)}, ${invite.createdBy}, ${now()})`;
         return { roomId: invite.roomId, memberId: id, token };
+      }),
+    );
+  });
+
+  const redeemForUser = Effect.fn("redeemForUser")(function* (
+    inviteToken: string,
+    user: RoomAccount,
+  ) {
+    if (!(yield* auth.verify("invite", inviteToken)))
+      return yield* new RoomError({ status: 403, message: "Invite is unavailable." });
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const [existing] = yield* sql<{ id: string; roomId: string }>`
+        SELECT m.id, m.room_id AS roomId FROM room_members m
+        JOIN rooms r ON r.id = m.room_id
+        WHERE m.user_id = ${user.id}
+          AND m.revoked_at IS NULL
+          AND r.archived_at IS NULL
+          AND m.room_id = (
+            SELECT room_id FROM room_invites WHERE token_hash = ${hashToken(inviteToken)} AND revoked_at IS NULL
+          )`;
+        if (existing) {
+          return { roomId: existing.roomId, memberId: existing.id };
+        }
+        const [invite] = yield* sql<{ roomId: string; role: string; createdBy: string }>`
+        UPDATE room_invites SET use_count = use_count + 1
+        WHERE token_hash = ${hashToken(inviteToken)} AND revoked_at IS NULL
+          AND (max_uses IS NULL OR use_count < max_uses)
+          AND (expires_at IS NULL OR expires_at > ${now()})
+          AND room_id IN (SELECT id FROM rooms WHERE archived_at IS NULL)
+        RETURNING room_id AS roomId, role, created_by AS createdBy`;
+        if (!invite)
+          return yield* new RoomError({ status: 403, message: "Invite is unavailable." });
+        const id = NodeCrypto.randomUUID();
+        yield* sql`INSERT INTO room_members (id, room_id, user_id, display_name, role, invited_by, joined_at)
+        VALUES (${id}, ${invite.roomId}, ${user.id}, ${user.displayName}, ${invite.role}, ${invite.createdBy}, ${now()})`;
+        return { roomId: invite.roomId, memberId: id };
       }),
     );
   });
@@ -382,6 +420,7 @@ const make = Effect.gen(function* () {
     createChannel,
     createInvite,
     redeem,
+    redeemForUser,
     addAgent,
     deleteAgent,
     post,

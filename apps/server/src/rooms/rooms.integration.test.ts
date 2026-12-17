@@ -1,8 +1,11 @@
 import * as EffectNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  ROOM_ACCOUNT_COOKIE,
   Room,
   RoomAgent,
+  RoomAuthSession,
+  RoomAuthStartResult,
   RoomChannel,
   RoomMember,
   RoomMessage,
@@ -59,6 +62,8 @@ const decodeChannel = Schema.decodeUnknownSync(RoomChannel);
 const decodeAgent = Schema.decodeUnknownSync(RoomAgent);
 const decodeMessage = Schema.decodeUnknownSync(RoomMessage);
 const decodeEvent = Schema.decodeUnknownSync(RoomStreamEvent);
+const decodeAuthSession = Schema.decodeUnknownSync(RoomAuthSession);
+const decodeAuthStartResult = Schema.decodeUnknownSync(RoomAuthStartResult);
 
 const devToken = "rooms-integration-dev-token";
 const config = Layer.effect(
@@ -728,3 +733,340 @@ it.effect("upgrades a legacy room_agents table to owner_member_id without losing
     ]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect(
+  "applies WorkOS accounts migration 5 cleanly on a database already at migration 4 (RoomIssueThreads)",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // Simulate a live fcfdev database already at migrations 1, 3, and 4 (before WorkOS migration 5).
+      yield* sql`CREATE TABLE rooms_schema_migrations (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    )`;
+      yield* sql`CREATE TABLE rooms (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      owner_subject TEXT NOT NULL,
+      project_id TEXT,
+      visibility TEXT NOT NULL DEFAULT 'invite_only',
+      created_at TEXT NOT NULL,
+      archived_at TEXT
+    )`;
+      yield* sql`CREATE TABLE room_members (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES rooms(id),
+      display_name TEXT NOT NULL,
+      avatar_color TEXT,
+      role TEXT NOT NULL,
+      session_token_hash TEXT UNIQUE,
+      invited_by TEXT,
+      joined_at TEXT NOT NULL,
+      revoked_at TEXT
+    )`;
+      yield* sql`CREATE TABLE room_channels (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES rooms(id),
+      slug TEXT NOT NULL,
+      name TEXT NOT NULL,
+      topic TEXT NOT NULL,
+      default_agent_id TEXT,
+      position INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      archived_at TEXT,
+      UNIQUE (room_id, slug)
+    )`;
+      yield* sql`CREATE TABLE room_issue_threads (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES rooms(id),
+      channel_id TEXT NOT NULL REFERENCES room_channels(id),
+      created_by_member_id TEXT NOT NULL REFERENCES room_members(id),
+      client_request_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      target_host TEXT NOT NULL DEFAULT 'local',
+      issue_tracker TEXT NOT NULL,
+      issue_host TEXT NOT NULL,
+      issue_scope TEXT NOT NULL,
+      issue_key TEXT NOT NULL,
+      issue_url TEXT NOT NULL,
+      issue_title TEXT NOT NULL,
+      thread_id TEXT NOT NULL,
+      command_id TEXT NOT NULL,
+      branch TEXT,
+      worktree_path TEXT,
+      pr_url TEXT,
+      pr_number INTEGER,
+      pr_state TEXT,
+      room_message_id TEXT,
+      status TEXT NOT NULL DEFAULT 'starting',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (room_id, created_by_member_id, client_request_id)
+    )`;
+      yield* sql`INSERT INTO rooms_schema_migrations (id, name, applied_at) VALUES
+      (1, 'RoomsBaseSchema', '2026-12-16T22:59:59.075Z'),
+      (3, 'RoomAgentsOwnerMemberId', '2026-12-16T22:59:59.127Z'),
+      (4, 'RoomIssueThreads', '2026-12-16T22:59:59.132Z')`;
+      yield* sql`INSERT INTO rooms (id, slug, name, description, owner_subject, created_at)
+      VALUES ('r-live', 'threadspace', 'ThreadSpace', '', 'host', '2026-12-16T22:59:59.075Z')`;
+      yield* sql`INSERT INTO room_members (id, room_id, display_name, role, joined_at)
+      VALUES ('m-host', 'r-live', 'Host', 'owner', '2026-12-16T22:59:59.075Z'),
+             ('m-ben', 'r-live', 'Ben', 'member', '2026-12-16T23:00:00.000Z')`;
+
+      yield* ensureRoomsSchema;
+
+      const migrations = yield* sql<{ id: number; name: string }>`
+      SELECT id, name FROM rooms_schema_migrations ORDER BY id`;
+      expect(migrations).toEqual([
+        { id: 1, name: "RoomsBaseSchema" },
+        { id: 3, name: "RoomAgentsOwnerMemberId" },
+        { id: 4, name: "RoomIssueThreads" },
+        { id: 5, name: "RoomsWorkOsAccounts" },
+      ]);
+      const members = yield* sql<{ id: string; displayName: string; userId: string | null }>`
+      SELECT id, display_name AS displayName, user_id AS userId FROM room_members ORDER BY id`;
+      expect(members).toEqual([
+        { id: "m-ben", displayName: "Ben", userId: null },
+        { id: "m-host", displayName: "Host", userId: null },
+      ]);
+      const tables = yield* sql<{ name: string }>`
+      SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('room_users', 'room_user_sessions', 'room_issue_threads') ORDER BY name`;
+      expect(tables.map((row) => row.name)).toEqual([
+        "room_issue_threads",
+        "room_user_sessions",
+        "room_users",
+      ]);
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it("supports env-gated WorkOS AuthKit sign-in, multi-room switching, per-room revocation, and logout", async () => {
+  process.env.T3_ROOMS_WORKOS_CLIENT_ID = "client_test_123";
+  process.env.T3_ROOMS_WORKOS_API_KEY = "sk_test_123";
+  process.env.T3_ROOMS_WORKOS_REDIRECT_URI = "https://rooms.test/api/rooms/auth/callback";
+
+  const peers = Layer.succeed(PeerLinks, {
+    enabled: Effect.succeed(false),
+    list: Effect.succeed([]),
+  } as unknown as PeerLinks["Service"]);
+  const peerClient = Layer.succeed(PeerMcpClient, {
+    call: () => Effect.fail(new MockPeerError({ message: "unused" })),
+  } as unknown as PeerMcpClient["Service"]);
+  const orchestrator = Layer.succeed(Orchestrator.OrchestratorV2, {
+    streamStoredEventsFrom: () => Stream.empty,
+    getThreadProjection: () => Effect.succeed({ messages: [] }),
+    dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+  } as unknown as Orchestrator.OrchestratorV2Shape);
+  const registry = Layer.succeed(ProviderInstanceRegistry, {
+    listInstances: Effect.succeed([]),
+  } as unknown as ProviderInstanceRegistry["Service"]);
+
+  const environments = authLayer.pipe(
+    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provide(ServerEnvironment.layerIdentity),
+  );
+  const app = HttpRouter.toWebHandler(
+    Layer.mergeAll(
+      RoomsHttp.layer,
+      Layer.mergeAll(login, ownerGate("/ws"), ownerGate("/mcp")).pipe(
+        HttpRouter.provideRequest(environments),
+      ),
+    ).pipe(
+      Layer.provide(Layer.mergeAll(orchestrator, registry, environments, peers, peerClient)),
+      Layer.provide(Layer.mergeAll(SqlitePersistence.layerMemory, ServerSecretStore.layer)),
+      Layer.provide(config),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, EffectNodeCrypto.layer)),
+    ),
+    { disableLogger: true },
+  );
+
+  const authRequests: Array<Record<string, unknown>> = [];
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === "https://api.workos.com/user_management/authenticate") {
+      authRequests.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(
+        JSON.stringify({
+          user: {
+            id: "user_workos_1",
+            email: "moe@example.com",
+            first_name: "Moe",
+            last_name: "Khant",
+            profile_picture_url: "https://example.com/moe.png",
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  });
+
+  const call = (
+    path: string,
+    method: "GET" | "POST" | "PATCH" | "DELETE" = "GET",
+    cookie?: string,
+    body?: unknown,
+  ) =>
+    app.handler(
+      new Request(`https://rooms.test${path}`, {
+        method,
+        headers: {
+          ...(cookie ? { cookie } : {}),
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+
+  const cookiePair = (response: Response, name: string) =>
+    response.headers
+      .getSetCookie()
+      .find((entry) => entry.startsWith(`${name}=`))
+      ?.split(";")[0];
+
+  try {
+    // 1. Session reports WorkOS enabled, no signed-in user yet.
+    const initialSession = decodeAuthSession(await (await call("/api/rooms/auth/session")).json());
+    expect(initialSession).toEqual({ workosEnabled: true, user: null, rooms: [] });
+
+    // Owner creates two rooms and invites.
+    const ownerLogin = await call("/test-login", "POST");
+    const ownerCookie = ownerLogin.headers.getSetCookie()[0]!.split(";")[0]!;
+
+    const room1 = decodeRoom(
+      await (
+        await call("/api/rooms", "POST", ownerCookie, { slug: "workos-1", name: "BaoConnect" })
+      ).json(),
+    );
+    const room2 = decodeRoom(
+      await (
+        await call("/api/rooms", "POST", ownerCookie, { slug: "workos-2", name: "ThreadSpace" })
+      ).json(),
+    );
+    const invite1 = inviteResult(
+      await (
+        await call(`/api/rooms/${room1.id}/invites`, "POST", ownerCookie, { role: "member" })
+      ).json(),
+    );
+    const invite2 = inviteResult(
+      await (
+        await call(`/api/rooms/${room2.id}/invites`, "POST", ownerCookie, { role: "member" })
+      ).json(),
+    );
+
+    // 2. Anonymous redeem is rejected when WorkOS is enabled.
+    const anonRedeem = await call("/api/rooms/redeem", "POST", undefined, {
+      token: invite1.token,
+      displayName: "Moe",
+    });
+    expect(anonRedeem.status).toBe(401);
+
+    // 3. Start AuthKit flow with invite token -> PKCE + signed state cookie.
+    const startRes = await call("/api/rooms/auth/start", "POST", undefined, {
+      roomId: room1.id,
+      inviteToken: invite1.token,
+    });
+    expect(startRes.status).toBe(200);
+    const { authorizeUrl } = decodeAuthStartResult(await startRes.json());
+    const authUrl = new URL(authorizeUrl);
+    expect(authUrl.origin + authUrl.pathname).toBe(
+      "https://api.workos.com/user_management/authorize",
+    );
+    expect(authUrl.searchParams.get("provider")).toBe("authkit");
+    expect(authUrl.searchParams.get("client_id")).toBe("client_test_123");
+    expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
+    const state = authUrl.searchParams.get("state")!;
+    const stateCookie = cookiePair(startRes, "room_auth_state");
+    expect(stateCookie).toBeTruthy();
+
+    // Wrong state is rejected cleanly.
+    const badCallback = await call(
+      `/api/rooms/auth/callback?code=bad&state=wrong`,
+      "GET",
+      stateCookie,
+    );
+    expect(badCallback.status).toBe(302);
+    expect(badCallback.headers.get("location")).toContain("authError=1");
+
+    // 4. Valid callback exchanges code with PKCE verifier, sets account cookie, joins room1.
+    const callbackRes = await call(
+      `/api/rooms/auth/callback?code=workos_code_1&state=${encodeURIComponent(state)}`,
+      "GET",
+      stateCookie,
+    );
+    expect(callbackRes.status).toBe(302);
+    expect(callbackRes.headers.get("location")).toBe(`/room/${room1.id}`);
+    expect(authRequests).toHaveLength(1);
+    expect(authRequests[0]?.grant_type).toBe("authorization_code");
+    expect(authRequests[0]?.client_secret).toBe("sk_test_123");
+    expect(typeof authRequests[0]?.code_verifier).toBe("string");
+
+    const accountCookie = cookiePair(callbackRes, ROOM_ACCOUNT_COOKIE);
+    expect(accountCookie).toBeTruthy();
+
+    // 5. Account session lists room1, allows access & messaging, and joins room2 without re-auth.
+    const session1 = decodeAuthSession(
+      await (await call("/api/rooms/auth/session", "GET", accountCookie)).json(),
+    );
+    expect(session1.user?.email).toBe("moe@example.com");
+    expect(session1.user?.displayName).toBe("Moe Khant");
+    expect(session1.rooms.map((r) => r.id)).toEqual([room1.id]);
+
+    const room1Details = decodeRoomDetails(
+      await (await call(`/api/rooms/${room1.id}`, "GET", accountCookie)).json(),
+    );
+    const postRes = await call(
+      `/api/rooms/${room1.id}/channels/${room1Details.channels[0]!.id}/messages`,
+      "POST",
+      accountCookie,
+      { bodyMarkdown: "Hello via WorkOS", clientRequestId: "workos-msg-1" },
+    );
+    expect(postRes.status).toBe(201);
+
+    const redeem2Res = await call("/api/rooms/redeem", "POST", accountCookie, {
+      token: invite2.token,
+    });
+    expect(redeem2Res.status).toBe(200);
+    const { memberId: room2MemberId } = redeemResult(await redeem2Res.json());
+    expect(room2MemberId).toBeTruthy();
+
+    const session2 = decodeAuthSession(
+      await (await call("/api/rooms/auth/session", "GET", accountCookie)).json(),
+    );
+    expect(session2.rooms.map((r) => r.id)).toEqual([room1.id, room2.id]);
+
+    // 6. Revoking member in room1 cuts off only room1; room2 stays accessible.
+    const revokeRes = await call(
+      `/api/rooms/${room1.id}/members/${room1Details.member.id}`,
+      "DELETE",
+      ownerCookie,
+    );
+    expect(revokeRes.status).toBe(204);
+    expect((await call(`/api/rooms/${room1.id}`, "GET", accountCookie)).status).toBe(403);
+    expect((await call(`/api/rooms/${room2.id}`, "GET", accountCookie)).status).toBe(200);
+    const sessionAfterRevoke = decodeAuthSession(
+      await (await call("/api/rooms/auth/session", "GET", accountCookie)).json(),
+    );
+    expect(sessionAfterRevoke.rooms.map((r) => r.id)).toEqual([room2.id]);
+
+    // 7. Account cookie never grants host /ws or /mcp access.
+    expect((await call("/ws", "GET", accountCookie)).status).toBe(401);
+    expect((await call("/mcp", "GET", accountCookie)).status).toBe(401);
+
+    // 8. Logout invalidates the account session across all rooms.
+    expect((await call("/api/rooms/auth/logout", "POST", accountCookie)).status).toBe(204);
+    expect((await call(`/api/rooms/${room2.id}`, "GET", accountCookie)).status).toBe(403);
+    const sessionAfterLogout = decodeAuthSession(
+      await (await call("/api/rooms/auth/session", "GET", accountCookie)).json(),
+    );
+    expect(sessionAfterLogout).toEqual({ workosEnabled: true, user: null, rooms: [] });
+  } finally {
+    fetchSpy.mockRestore();
+    delete process.env.T3_ROOMS_WORKOS_CLIENT_ID;
+    delete process.env.T3_ROOMS_WORKOS_API_KEY;
+    delete process.env.T3_ROOMS_WORKOS_REDIRECT_URI;
+    await app.dispose();
+  }
+});
