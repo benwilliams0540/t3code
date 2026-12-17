@@ -150,6 +150,14 @@
   padding: 24px;
   box-shadow: var(--rooms-shadow-lg);
 }
+.rooms-env-picker {
+  width: min(100%, 410px);
+}
+.rooms-env-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 
 .rooms-workspace {
   display: flex;

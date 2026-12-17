@@ -1,7 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import { SecureRandom } from "effect/crypto";
 import { Link } from "@tanstack/react-router";
-import type { RoomAgent, RoomChannel, RoomMember, RoomMessage } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  RoomAgent,
+  RoomChannel,
+  RoomMember,
+  RoomMessage,
+} from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { Bot, GitBranch, Hash, Send } from "lucide-react";
 import { type CSSProperties, type FormEvent, useEffect, useRef, useState } from "react";
@@ -34,6 +40,7 @@ export function RoomTimeline({
   member,
   refresh,
   owner,
+  environmentId: hostEnvironmentId,
   focusMessageId,
   onConnectionChange,
 }: {
@@ -44,11 +51,13 @@ export function RoomTimeline({
   member: RoomMember;
   refresh: () => Promise<void>;
   owner: boolean;
+  environmentId?: EnvironmentId | null | undefined;
   focusMessageId?: string | undefined;
   onConnectionChange?: ((connected: boolean) => void) | undefined;
 }) {
   const gt = useGT();
-  const environmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const environmentId = hostEnvironmentId ?? primaryEnvironmentId;
   const [messages, setMessages] = useState<RoomMessage[]>([]);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [error, setError] = useState("");

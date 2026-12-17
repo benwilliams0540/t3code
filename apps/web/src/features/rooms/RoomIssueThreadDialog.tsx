@@ -23,6 +23,7 @@ export function RoomIssueThreadDialog({
   room,
   channel,
   projectTitle,
+  targetHostLabel,
   onStarted,
   close,
 }: {
@@ -31,6 +32,7 @@ export function RoomIssueThreadDialog({
   room: Room;
   channel: RoomChannel;
   projectTitle: string;
+  targetHostLabel?: string | undefined;
   onStarted: (thread: RoomIssueThread) => Promise<void>;
   close: () => void;
 }) {
@@ -136,7 +138,7 @@ export function RoomIssueThreadDialog({
           </div>
           <div>
             <small>{gt`Target host`}</small>
-            <strong>{gt`Local T3`}</strong>
+            <strong>{targetHostLabel ?? gt`Local T3`}</strong>
           </div>
           <div>
             <small>{gt`Issue`}</small>
